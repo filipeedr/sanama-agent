@@ -78,6 +78,12 @@ interface FeedbackDraft {
   status: 'idle' | 'saving' | 'sent';
 }
 
+interface Toast {
+  id: string;
+  message: string;
+  type: 'success' | 'error' | 'info';
+}
+
 export default function Home() {
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [notebooks, setNotebooks] = useState<NotebookRecord[]>([]);
@@ -88,117 +94,82 @@ export default function Home() {
   const [uploading, setUploading] = useState(false);
   const [creatingNotebook, setCreatingNotebook] = useState(false);
   const [sendingMessage, setSendingMessage] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [chatInput, setChatInput] = useState('');
   const [notebookForm, setNotebookForm] = useState({ name: '', description: '', documentIds: [] as string[] });
   const [deletingDocumentId, setDeletingDocumentId] = useState<string | null>(null);
   const [deletingNotebookId, setDeletingNotebookId] = useState<string | null>(null);
   const [deletingChatId, setDeletingChatId] = useState<string | null>(null);
   const [showDocumentsPanel, setShowDocumentsPanel] = useState(true);
+  const [showNotebookForm, setShowNotebookForm] = useState(false);
   const [expandedSummaries, setExpandedSummaries] = useState<Record<string, boolean>>({});
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, FeedbackDraft>>({});
   const [ragMode, setRagMode] = useState<'passive' | 'agentic'>('passive');
+  const [toasts, setToasts] = useState<Toast[]>([]);
   const emptyDraft: FeedbackDraft = { rating: null, notes: '', revisedAnswer: '', status: 'idle' };
+
+  const addToast = useCallback((message: string, type: Toast['type'] = 'info') => {
+    const id = `toast-${Date.now()}-${Math.random()}`;
+    setToasts((prev) => [...prev, { id, message, type }]);
+    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4000);
+  }, []);
 
   const loadDocuments = useCallback(async () => {
     const response = await fetch('/api/documents', { cache: 'no-store' });
-    if (!response.ok) {
-      setStatusMessage('Erro ao carregar documentos');
-      return;
-    }
+    if (!response.ok) { addToast('Erro ao carregar documentos', 'error'); return; }
     const payload = await response.json();
     setDocuments(payload.data ?? []);
-  }, []);
+  }, [addToast]);
 
   const loadNotebooks = useCallback(async () => {
     const response = await fetch('/api/notebooks', { cache: 'no-store' });
-    if (!response.ok) {
-      setStatusMessage('Erro ao carregar notebooks');
-      return;
-    }
+    if (!response.ok) { addToast('Erro ao carregar notebooks', 'error'); return; }
     const payload = await response.json();
     setNotebooks(payload.data ?? []);
     if (!selectedNotebookId && payload.data?.length) {
       setSelectedNotebookId(payload.data[0].id);
     }
-  }, [selectedNotebookId]);
+  }, [selectedNotebookId, addToast]);
 
   const loadChats = useCallback(async () => {
     const response = await fetch('/api/chats', { cache: 'no-store' });
-    if (!response.ok) {
-      setStatusMessage('Erro ao carregar chats');
-      return;
-    }
+    if (!response.ok) { addToast('Erro ao carregar chats', 'error'); return; }
     const payload = await response.json();
     setChats(payload.data ?? []);
-  }, []);
+  }, [addToast]);
 
-  const loadMessages = useCallback(
-    async (chatId: string) => {
+  const loadMessages = useCallback(async (chatId: string) => {
     const response = await fetch(`/api/chats/${chatId}/messages`, { cache: 'no-store' });
-      if (!response.ok) {
-        setStatusMessage('Erro ao carregar mensagens');
-        return;
-      }
-      const payload = await response.json();
-      setMessages((payload.data ?? []).map((message: ChatMessageRecord) => ({ ...message, pending: false })));
-    },
-    []
-  );
+    if (!response.ok) { addToast('Erro ao carregar mensagens', 'error'); return; }
+    const payload = await response.json();
+    setMessages((payload.data ?? []).map((message: ChatMessageRecord) => ({ ...message, pending: false })));
+  }, [addToast]);
+
+  useEffect(() => { loadDocuments(); loadNotebooks(); loadChats(); }, [loadDocuments, loadNotebooks, loadChats]);
 
   useEffect(() => {
-    loadDocuments();
-    loadNotebooks();
-    loadChats();
-  }, [loadDocuments, loadNotebooks, loadChats]);
-
-  useEffect(() => {
-    if (selectedChatId) {
-      loadMessages(selectedChatId);
-    } else {
-      setMessages([]);
-    }
+    if (selectedChatId) { loadMessages(selectedChatId); } else { setMessages([]); }
   }, [selectedChatId, loadMessages]);
 
-  useEffect(() => {
-    setFeedbackDrafts({});
-  }, [selectedChatId]);
+  useEffect(() => { setFeedbackDrafts({}); }, [selectedChatId]);
 
   const handleUpload = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const formElement = event.currentTarget;
     const formData = new FormData(formElement);
-    const collectedFiles = formData
-      .getAll('files')
-      .filter((entry): entry is File => entry instanceof File);
+    const collectedFiles = formData.getAll('files').filter((entry): entry is File => entry instanceof File);
     const fallback = formData.get('file');
-    if (fallback instanceof File && !collectedFiles.length) {
-      collectedFiles.push(fallback);
-    }
-    if (!collectedFiles.length) {
-      setStatusMessage('Selecione pelo menos um arquivo');
-      return;
-    }
+    if (fallback instanceof File && !collectedFiles.length) collectedFiles.push(fallback);
+    if (!collectedFiles.length) { addToast('Selecione pelo menos um arquivo', 'error'); return; }
     setUploading(true);
-    setStatusMessage(`Processando ${collectedFiles.length} arquivo(s)...`);
+    addToast(`Processando ${collectedFiles.length} arquivo(s)...`, 'info');
     try {
-      const response = await fetch('/api/documents', {
-        method: 'POST',
-        body: formData
-      });
-      if (!response.ok) {
-        const payload = await response.json();
-        throw new Error(payload.error ?? 'Erro ao enviar');
-      }
+      const response = await fetch('/api/documents', { method: 'POST', body: formData });
+      if (!response.ok) { const payload = await response.json(); throw new Error(payload.error ?? 'Erro ao enviar'); }
       await loadDocuments();
-      setStatusMessage('Documentos enviados para processamento');
+      addToast('Documentos enviados para processamento', 'success');
       formElement.reset();
-    } catch (error) {
-      setStatusMessage((error as Error).message);
-    } finally {
-      setUploading(false);
-      setTimeout(() => setStatusMessage(null), 4000);
-    }
+    } catch (error) { addToast((error as Error).message, 'error'); }
+    finally { setUploading(false); }
   };
 
   const handleNotebookSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -210,164 +181,90 @@ export default function Home() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(notebookForm)
       });
-      if (!response.ok) {
-        const payload = await response.json();
-        throw new Error(payload.error ?? 'Erro ao criar notebook');
-      }
+      if (!response.ok) { const payload = await response.json(); throw new Error(payload.error ?? 'Erro ao criar notebook'); }
       setNotebookForm({ name: '', description: '', documentIds: [] });
+      setShowNotebookForm(false);
       await loadNotebooks();
-      setStatusMessage('Notebook criado');
-    } catch (error) {
-      setStatusMessage((error as Error).message);
-    } finally {
-      setCreatingNotebook(false);
-      setTimeout(() => setStatusMessage(null), 4000);
-    }
+      addToast('Agente criado', 'success');
+    } catch (error) { addToast((error as Error).message, 'error'); }
+    finally { setCreatingNotebook(false); }
   };
 
   const handleDocumentSelection = (documentId: string) => {
     setNotebookForm((previous) => {
       const exists = previous.documentIds.includes(documentId);
-      return {
-        ...previous,
-        documentIds: exists
-          ? previous.documentIds.filter((id) => id !== documentId)
-          : [...previous.documentIds, documentId]
-      };
+      return { ...previous, documentIds: exists ? previous.documentIds.filter((id) => id !== documentId) : [...previous.documentIds, documentId] };
     });
   };
 
-  const filteredChats = useMemo(
-    () => chats.filter((chat) => chat.notebook_id === selectedNotebookId),
-    [chats, selectedNotebookId]
-  );
+  const filteredChats = useMemo(() => chats.filter((chat) => chat.notebook_id === selectedNotebookId), [chats, selectedNotebookId]);
 
   useEffect(() => {
-    if (!selectedChatId && filteredChats.length) {
-      setSelectedChatId(filteredChats[0].id);
-    }
+    if (!selectedChatId && filteredChats.length) setSelectedChatId(filteredChats[0].id);
   }, [filteredChats, selectedChatId]);
 
   const handleCreateChat = async (notebookId: string) => {
     try {
-      // Garante que o notebook esteja selecionado para que o chat apareça na lista filtrada
       setSelectedNotebookId(notebookId);
-      
       const response = await fetch('/api/chats', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ notebookId })
       });
       const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload.error ?? 'Erro ao criar chat');
-      }
+      if (!response.ok) throw new Error(payload.error ?? 'Erro ao criar chat');
       const newChatId = payload.data?.id;
       await loadChats();
-      if (newChatId) {
-        setSelectedChatId(newChatId);
-      }
-      setStatusMessage('Chat criado');
-    } catch (error) {
-      setStatusMessage((error as Error).message);
-    } finally {
-      setTimeout(() => setStatusMessage(null), 4000);
-    }
+      if (newChatId) setSelectedChatId(newChatId);
+      addToast('Conversa criada', 'success');
+    } catch (error) { addToast((error as Error).message, 'error'); }
   };
 
   const handleDeleteDocument = async (documentId: string) => {
     if (deletingDocumentId) return;
     setDeletingDocumentId(documentId);
     try {
-      const response = await fetch('/api/documents', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: [documentId] })
-      });
-      if (!response.ok) {
-        const payload = await response.json();
-        throw new Error(payload.error ?? 'Erro ao excluir documento');
-      }
-      await loadDocuments();
-      await loadNotebooks();
-      setStatusMessage('Documento removido');
-    } catch (error) {
-      setStatusMessage((error as Error).message);
-    } finally {
-      setDeletingDocumentId(null);
-      setTimeout(() => setStatusMessage(null), 4000);
-    }
+      const response = await fetch('/api/documents', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [documentId] }) });
+      if (!response.ok) { const payload = await response.json(); throw new Error(payload.error ?? 'Erro ao excluir documento'); }
+      await loadDocuments(); await loadNotebooks();
+      addToast('Documento removido', 'success');
+    } catch (error) { addToast((error as Error).message, 'error'); }
+    finally { setDeletingDocumentId(null); }
   };
 
   const toggleDocumentSummary = (documentId: string) => {
-    setExpandedSummaries((previous) => ({
-      ...previous,
-      [documentId]: !previous[documentId]
-    }));
+    setExpandedSummaries((previous) => ({ ...previous, [documentId]: !previous[documentId] }));
   };
 
   const handleDeleteNotebook = async (notebookId: string) => {
     if (deletingNotebookId) return;
     setDeletingNotebookId(notebookId);
     try {
-      const response = await fetch('/api/notebooks', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: notebookId })
-      });
-      if (!response.ok) {
-        const payload = await response.json();
-        throw new Error(payload.error ?? 'Erro ao excluir notebook');
-      }
-      await loadNotebooks();
-      await loadChats();
-      if (selectedNotebookId === notebookId) {
-        setSelectedNotebookId(null);
-        setSelectedChatId(null);
-        setMessages([]);
-      }
-      setStatusMessage('Notebook removido');
-    } catch (error) {
-      setStatusMessage((error as Error).message);
-    } finally {
-      setDeletingNotebookId(null);
-      setTimeout(() => setStatusMessage(null), 4000);
-    }
+      const response = await fetch('/api/notebooks', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: notebookId }) });
+      if (!response.ok) { const payload = await response.json(); throw new Error(payload.error ?? 'Erro ao excluir notebook'); }
+      await loadNotebooks(); await loadChats();
+      if (selectedNotebookId === notebookId) { setSelectedNotebookId(null); setSelectedChatId(null); setMessages([]); }
+      addToast('Agente removido', 'success');
+    } catch (error) { addToast((error as Error).message, 'error'); }
+    finally { setDeletingNotebookId(null); }
   };
 
   const handleDeleteChat = async (chatId: string) => {
     if (deletingChatId) return;
     setDeletingChatId(chatId);
     try {
-      const response = await fetch('/api/chats', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: chatId })
-      });
-      if (!response.ok) {
-        const payload = await response.json();
-        throw new Error(payload.error ?? 'Erro ao excluir chat');
-      }
+      const response = await fetch('/api/chats', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: chatId }) });
+      if (!response.ok) { const payload = await response.json(); throw new Error(payload.error ?? 'Erro ao excluir chat'); }
       await loadChats();
-      if (selectedChatId === chatId) {
-        setSelectedChatId(null);
-        setMessages([]);
-      }
-      setStatusMessage('Chat removido');
-    } catch (error) {
-      setStatusMessage((error as Error).message);
-    } finally {
-      setDeletingChatId(null);
-      setTimeout(() => setStatusMessage(null), 4000);
-    }
+      if (selectedChatId === chatId) { setSelectedChatId(null); setMessages([]); }
+      addToast('Conversa removida', 'success');
+    } catch (error) { addToast((error as Error).message, 'error'); }
+    finally { setDeletingChatId(null); }
   };
 
   const handleSendMessage = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selectedChatId) {
-      setStatusMessage('Selecione um chat');
-      return;
-    }
+    if (!selectedChatId) { addToast('Selecione um chat', 'error'); return; }
     const messageContent = chatInput.trim();
     if (!messageContent) return;
     setSendingMessage(true);
@@ -375,21 +272,8 @@ export default function Home() {
     const assistantTempId = `assistant-${Date.now()}`;
     setMessages((previous) => [
       ...previous,
-      {
-        id: userTempId,
-        role: 'user',
-        content: messageContent,
-        created_at: new Date().toISOString(),
-        pending: true
-      },
-      {
-        id: assistantTempId,
-        role: 'assistant',
-        content: '',
-        created_at: new Date().toISOString(),
-        pending: true,
-        progressSteps: []
-      }
+      { id: userTempId, role: 'user', content: messageContent, created_at: new Date().toISOString(), pending: true },
+      { id: assistantTempId, role: 'assistant', content: '', created_at: new Date().toISOString(), pending: true, progressSteps: [] }
     ]);
     setChatInput('');
     try {
@@ -398,41 +282,24 @@ export default function Home() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: messageContent, mode: ragMode })
       });
-
       if (!response.body) throw new Error('Resposta sem stream');
-
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
-
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop() ?? '';
-
         for (const line of lines) {
           if (!line.startsWith('data: ')) continue;
           try {
-            const event = JSON.parse(line.slice(6)) as { type: string; step?: string; message?: string };
+            const event = JSON.parse(line.slice(6)) as { type: string; step?: string; message?: string; content?: string };
             if (event.type === 'progress' && event.step) {
-              setMessages((previous) =>
-                previous.map((m) =>
-                  m.id === assistantTempId
-                    ? { ...m, progressSteps: [...(m.progressSteps ?? []), event.step!] }
-                    : m
-                )
-              );
+              setMessages((previous) => previous.map((m) => m.id === assistantTempId ? { ...m, progressSteps: [...(m.progressSteps ?? []), event.step!] } : m));
             } else if (event.type === 'token' && event.content) {
-              setMessages((previous) =>
-                previous.map((m) =>
-                  m.id === assistantTempId
-                    ? { ...m, content: m.content + event.content }
-                    : m
-                )
-              );
+              setMessages((previous) => previous.map((m) => m.id === assistantTempId ? { ...m, content: m.content + event.content } : m));
             } else if (event.type === 'error') {
               throw new Error(event.message ?? 'Erro no servidor');
             }
@@ -442,15 +309,13 @@ export default function Home() {
           }
         }
       }
-
       await loadMessages(selectedChatId);
       await loadChats();
     } catch (error) {
       setMessages((previous) => previous.filter((message) => ![userTempId, assistantTempId].includes(message.id)));
-      setStatusMessage((error as Error).message);
+      addToast((error as Error).message, 'error');
     } finally {
       setSendingMessage(false);
-      setTimeout(() => setStatusMessage(null), 4000);
     }
   };
 
@@ -460,374 +325,547 @@ export default function Home() {
     setFeedbackDrafts((previous) => {
       const current = previous[messageId] ?? emptyDraft;
       const nextRating = current.rating === rating ? null : rating;
-      return {
-        ...previous,
-        [messageId]: {
-          ...current,
-          rating: nextRating,
-          status: nextRating ? current.status : 'idle'
-        }
-      };
+      return { ...previous, [messageId]: { ...current, rating: nextRating, status: nextRating ? current.status : 'idle' } };
     });
   };
 
-  const handleFeedbackFieldChange = (
-    messageId: string,
-    field: 'notes' | 'revisedAnswer',
-    value: string
-  ) => {
+  const handleFeedbackFieldChange = (messageId: string, field: 'notes' | 'revisedAnswer', value: string) => {
     setFeedbackDrafts((previous) => {
       const current = previous[messageId] ?? emptyDraft;
-      return {
-        ...previous,
-        [messageId]: {
-          ...current,
-          [field]: value
-        }
-      };
+      return { ...previous, [messageId]: { ...current, [field]: value } };
     });
   };
 
   const handleSubmitFeedback = async (messageId: string) => {
-    if (!selectedChatId) {
-      setStatusMessage('Selecione um chat');
-      return;
-    }
+    if (!selectedChatId) { addToast('Selecione um chat', 'error'); return; }
     const draft = getFeedbackDraft(messageId);
-    if (!draft.rating) {
-      setStatusMessage('Escolha um tipo de feedback');
-      setTimeout(() => setStatusMessage(null), 4000);
-      return;
-    }
-    setFeedbackDrafts((previous) => {
-      const current = previous[messageId] ?? emptyDraft;
-      return {
-        ...previous,
-        [messageId]: { ...current, status: 'saving' }
-      };
-    });
+    if (!draft.rating) { addToast('Escolha um tipo de feedback', 'error'); return; }
+    setFeedbackDrafts((previous) => ({ ...previous, [messageId]: { ...(previous[messageId] ?? emptyDraft), status: 'saving' } }));
     try {
       const response = await fetch(`/api/chats/${selectedChatId}/feedback`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messageId,
-          rating: draft.rating,
-          notes: draft.notes || undefined,
-          revisedAnswer: draft.revisedAnswer || undefined
-        })
+        body: JSON.stringify({ messageId, rating: draft.rating, notes: draft.notes || undefined, revisedAnswer: draft.revisedAnswer || undefined })
       });
-      if (!response.ok) {
-        const payload = await response.json();
-        throw new Error(payload.error ?? 'Erro ao enviar feedback');
-      }
-      setFeedbackDrafts((previous) => {
-        const current = previous[messageId] ?? emptyDraft;
-        return {
-          ...previous,
-          [messageId]: { ...current, status: 'sent' }
-        };
-      });
-      setStatusMessage('Feedback registrado');
+      if (!response.ok) { const payload = await response.json(); throw new Error(payload.error ?? 'Erro ao enviar feedback'); }
+      setFeedbackDrafts((previous) => ({ ...previous, [messageId]: { ...(previous[messageId] ?? emptyDraft), status: 'sent' } }));
+      addToast('Feedback registrado', 'success');
     } catch (error) {
-      setFeedbackDrafts((previous) => {
-        const current = previous[messageId] ?? emptyDraft;
-        return {
-          ...previous,
-          [messageId]: { ...current, status: 'idle' }
-        };
-      });
-      setStatusMessage((error as Error).message);
-    } finally {
-      setTimeout(() => setStatusMessage(null), 4000);
+      setFeedbackDrafts((previous) => ({ ...previous, [messageId] : { ...(previous[messageId] ?? emptyDraft), status: 'idle' } }));
+      addToast((error as Error).message, 'error');
     }
   };
 
+  const selectedChat = chats.find((c) => c.id === selectedChatId);
+  const selectedNotebook = notebooks.find((n) => n.id === selectedNotebookId);
+
   return (
-    <div className="flex h-screen w-full flex-col bg-gray-50 text-gray-900 overflow-hidden">
-      {/* Header */}
-      <header className="flex-shrink-0 border-b border-gray-200 bg-white px-4 py-3">
-        <div className="flex items-center justify-between">
-          <h1 className="text-lg font-semibold text-gray-900">Sanama - Hub de Consultas</h1>
-            {statusMessage && (
-            <span className="rounded-full bg-gray-900 px-3 py-1 text-xs text-white">{statusMessage}</span>
-            )}
-        </div>
-      </header>
+    <div className="flex h-screen w-full overflow-hidden bg-white">
 
-      {/* Main Content Area */}
-      <div className="flex flex-1 overflow-hidden">
-        {/* Sidebar Esquerda - Notebooks */}
-        <aside className="flex-shrink-0 w-64 border-r border-gray-200 bg-white overflow-y-auto">
-          <div className="p-4">
-            <div className="mb-4">
-              <h2 className="text-sm font-semibold text-gray-900">Agentes de consulta</h2>
+      {/* ── SIDEBAR ─────────────────────────────────────── */}
+      <aside
+        className="flex flex-col w-80 flex-shrink-0 overflow-hidden"
+        style={{ background: '#f9f9f9', borderRight: '0.5px solid #e6e6e6' }}
+      >
+        {/* User navbar */}
+        <div className="flex items-center gap-3 p-5">
+          <div className="flex flex-1 items-center gap-2 p-2 min-w-0">
+            <div
+              className="flex items-center justify-center w-7 h-7 flex-shrink-0"
+              style={{ background: 'rgba(100,140,61,0.24)', borderRadius: 14 }}
+            >
+              <span className="text-xs font-medium text-[#303030] tracking-wide">SA</span>
             </div>
-            
-            {/* Form de criação de notebook */}
-            <form className="mb-6 space-y-3" onSubmit={handleNotebookSubmit}>
-              <input
-                type="text"
-                placeholder="Novo notebook..."
-                value={notebookForm.name}
-                onChange={(event) => setNotebookForm((prev) => ({ ...prev, name: event.target.value }))}
-                className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-gray-400 focus:outline-none"
-                required
-              />
-              <textarea
-                placeholder="Descrição (opcional)"
-                value={notebookForm.description}
-                onChange={(event) => setNotebookForm((prev) => ({ ...prev, description: event.target.value }))}
-                className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-gray-400 focus:outline-none resize-none"
-                rows={2}
-              />
-              {documents.length > 0 && (
-                <div className="max-h-32 space-y-1.5 overflow-y-auto rounded-lg border border-dashed border-gray-200 p-2">
-                  <p className="text-xs font-medium text-gray-500 mb-1">Documentos</p>
-                {documents.map((document) => (
-                    <label key={document.id} className="flex items-center gap-2 text-xs cursor-pointer hover:bg-gray-50 p-1 rounded">
-                    <input
-                      type="checkbox"
-                      checked={notebookForm.documentIds.includes(document.id)}
-                      onChange={() => handleDocumentSelection(document.id)}
-                        className="rounded"
-                    />
-                      <span className="text-gray-600 truncate">{document.title ?? document.original_filename}</span>
-                  </label>
-                ))}
-              </div>
-              )}
-              <button
-                type="submit"
-                disabled={creatingNotebook}
-                className="w-full rounded-lg bg-gray-900 px-3 py-2 text-sm font-medium text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {creatingNotebook ? 'Criando...' : 'Criar agente'}
-              </button>
-            </form>
+            <span className="text-sm font-medium text-[#565656] truncate tracking-wide">Sanama</span>
+          </div>
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <button type="button" title="Buscar" className="p-0.5 rounded hover:bg-[#f0edea]">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <path d="M17.5 17.5l-4.375-4.375M14.167 8.75a5.417 5.417 0 11-10.834 0 5.417 5.417 0 0110.834 0z" stroke="#989899" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+            </button>
+            <button type="button" title="Notificações" className="p-0.5 rounded hover:bg-[#f0edea]">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <path d="M10 2.5a5.833 5.833 0 015.833 5.833c0 2.917 1.25 4.167 1.25 4.167H2.917S4.167 11.25 4.167 8.333A5.833 5.833 0 0110 2.5zM8.333 15.833a1.667 1.667 0 003.334 0" stroke="#989899" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+            </button>
+            <button
+              type="button"
+              title="Painel de documentos"
+              onClick={() => setShowDocumentsPanel(!showDocumentsPanel)}
+              className="p-0.5 rounded hover:bg-[#f0edea]"
+            >
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <rect x="2.5" y="3.5" width="5" height="13" rx="1" stroke="#989899" strokeWidth="1.5"/>
+                <rect x="9.5" y="3.5" width="8" height="13" rx="1" stroke="#989899" strokeWidth="1.5"/>
+              </svg>
+            </button>
+          </div>
+        </div>
 
-            {/* Lista de notebooks */}
-            <div className="space-y-1">
-              {notebooks.map((notebook) => (
-                <div
-                  key={notebook.id}
-                  className={`rounded-lg px-3 py-2 text-sm cursor-pointer transition-colors ${
-                    selectedNotebookId === notebook.id 
-                      ? 'bg-gray-100 text-gray-900' 
-                      : 'text-gray-700 hover:bg-gray-50'
-                  }`}
-                  onClick={() => setSelectedNotebookId(notebook.id)}
+        {/* Nova consulta */}
+        <div className="px-5 pb-5">
+          <button
+            type="button"
+            onClick={() => { if (selectedNotebookId) handleCreateChat(selectedNotebookId); }}
+            disabled={!selectedNotebookId}
+            className="w-full rounded-[8px] bg-white border border-[#ececec] py-2.5 px-5 text-sm font-medium text-[#303030] text-center transition-colors hover:bg-[#f0edea] disabled:opacity-40 disabled:cursor-not-allowed"
+            style={{ boxShadow: '0px 2px 2px rgba(0,0,0,0.06)' }}
+          >
+            Nova consulta
+          </button>
+        </div>
+
+        {/* Scrollable lists */}
+        <div className="flex-1 overflow-y-auto px-5 space-y-8 pb-4">
+
+          {/* AGENTES */}
+          {notebooks.length > 0 && (
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <p className="text-[11px] font-semibold text-[#a1a1a1] uppercase tracking-wider">Agentes</p>
+                <button
+                  type="button"
+                  onClick={() => setShowNotebookForm(true)}
+                  title="Novo agente"
+                  className="flex items-center justify-center w-5 h-5 rounded text-[#a1a1a1] hover:text-[#565656] hover:bg-[#f0edea] transition-colors text-base leading-none"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex-1 min-w-0">
-                      <p className="font-medium truncate">{notebook.name}</p>
-                      {notebook.description && (
-                        <p className="text-xs text-gray-500 truncate mt-0.5">{notebook.description}</p>
-                      )}
-                    </div>
-                    <div className="flex gap-1 flex-shrink-0">
+                  +
+                </button>
+              </div>
+              <div className="space-y-0.5">
+                {notebooks.map((nb) => (
+                  <div
+                    key={nb.id}
+                    onClick={() => setSelectedNotebookId(nb.id)}
+                    className="group flex items-center p-2 rounded-[8px] cursor-pointer transition-colors"
+                    style={{
+                      background: selectedNotebookId === nb.id ? 'rgba(235,230,226,0.64)' : 'transparent',
+                      color: selectedNotebookId === nb.id ? '#303030' : '#565656'
+                    }}
+                    onMouseEnter={(e) => { if (selectedNotebookId !== nb.id) e.currentTarget.style.background = 'rgba(235,230,226,0.4)'; }}
+                    onMouseLeave={(e) => { if (selectedNotebookId !== nb.id) e.currentTarget.style.background = 'transparent'; }}
+                  >
+                    <span
+                      className="flex-1 truncate text-sm tracking-[0.21px] min-w-0"
+                      style={{ fontWeight: selectedNotebookId === nb.id ? 500 : 400 }}
+                    >
+                      {nb.name}
+                    </span>
+                    <div className="flex gap-1 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleCreateChat(notebook.id);
-                        }}
-                        className="text-xs text-gray-400 hover:text-gray-600"
-                        title="Novo chat"
+                        onClick={(e) => { e.stopPropagation(); handleCreateChat(nb.id); }}
+                        title="Nova conversa"
+                        className="text-[#a1a1a1] hover:text-[#565656] text-sm px-1 leading-none"
                       >
                         +
                       </button>
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteNotebook(notebook.id);
-                        }}
-                        disabled={deletingNotebookId === notebook.id}
-                        className="text-xs text-gray-400 hover:text-red-600 disabled:opacity-50"
-                        title="Excluir"
+                        onClick={(e) => { e.stopPropagation(); handleDeleteNotebook(nb.id); }}
+                        disabled={deletingNotebookId === nb.id}
+                        title="Excluir agente"
+                        className="text-[#a1a1a1] hover:text-rose-500 disabled:opacity-50 text-sm px-1 leading-none"
                       >
                         ×
                       </button>
                     </div>
                   </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!notebooks.length && (
+            <div className="flex flex-col items-center gap-2 py-4">
+              <p className="text-xs text-[#a1a1a1] text-center">Crie um agente para começar</p>
+              <button
+                type="button"
+                onClick={() => setShowNotebookForm(true)}
+                className="text-xs font-medium text-[#005c83] hover:text-[#004d6e] transition-colors"
+              >
+                + Novo agente
+              </button>
+            </div>
+          )}
+
+          {/* CONVERSAS */}
+          {selectedNotebookId && (
+            <div>
+              <div className="flex items-center justify-between mb-3">
+                <p className="text-[11px] font-semibold text-[#a1a1a1] uppercase tracking-wider">Conversas</p>
+                <button
+                  type="button"
+                  onClick={() => handleCreateChat(selectedNotebookId)}
+                  className="text-[11px] font-medium text-[#005c83] hover:text-[#004d6e] transition-colors"
+                >
+                  + Nova
+                </button>
+              </div>
+              {filteredChats.length > 0 ? (
+                <div className="space-y-0.5">
+                  {filteredChats.map((chat) => (
+                    <div
+                      key={chat.id}
+                      onClick={() => setSelectedChatId(chat.id)}
+                      className="group flex items-center p-2 rounded-[8px] cursor-pointer transition-colors"
+                      style={{
+                        background: chat.id === selectedChatId ? 'rgba(235,230,226,0.64)' : 'transparent',
+                        color: chat.id === selectedChatId ? '#303030' : '#565656'
+                      }}
+                      onMouseEnter={(e) => { if (chat.id !== selectedChatId) e.currentTarget.style.background = 'rgba(235,230,226,0.4)'; }}
+                      onMouseLeave={(e) => { if (chat.id !== selectedChatId) e.currentTarget.style.background = 'transparent'; }}
+                    >
+                      <div className="flex-1 min-w-0">
+                        <p
+                          className="truncate text-sm tracking-[0.21px]"
+                          style={{ fontWeight: chat.id === selectedChatId ? 500 : 400 }}
+                        >
+                          {chat.title ?? 'Conversa sem título'}
+                        </p>
+                        {chat.last_message_at && (
+                          <p className="text-[11px] text-[#a1a1a1] mt-0.5 tracking-[0.18px]">
+                            {new Date(chat.last_message_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); handleDeleteChat(chat.id); }}
+                        disabled={deletingChatId === chat.id}
+                        title="Excluir conversa"
+                        className="flex-shrink-0 text-[#a1a1a1] hover:text-rose-500 disabled:opacity-50 text-sm px-1 opacity-0 group-hover:opacity-100 transition-opacity"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              ))}
-              {!notebooks.length && (
-                <p className="text-xs text-gray-500 text-center py-4">Nenhum notebook ainda</p>
+              ) : (
+                <p className="text-xs text-[#a1a1a1] py-2">Nenhuma conversa ainda</p>
               )}
             </div>
-          </div>
-        </aside>
+          )}
+        </div>
 
-        {/* Área Central - Conversas e Chat */}
-        <main className="flex-1 flex flex-col overflow-hidden">
-          <div className="flex flex-1 overflow-hidden">
-            {/* Sidebar de Conversas */}
-            <aside className="flex-shrink-0 w-64 border-r border-gray-200 bg-white overflow-y-auto">
-              <div className="p-4">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-sm font-semibold text-gray-900">Conversas</h2>
-                  {selectedNotebookId && (
-                    <button 
-                      type="button" 
-                      onClick={() => handleCreateChat(selectedNotebookId)} 
-                      className="rounded-lg bg-gray-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800 transition-colors"
-                      title="Nova conversa"
-                    >
-                      + Novo
-                    </button>
-                  )}
-                </div>
-                <div className="space-y-1">
-              {filteredChats.map((chat) => (
-                <div
-                  key={chat.id}
-                      className={`rounded-lg px-3 py-2 text-sm cursor-pointer transition-colors ${
-                        chat.id === selectedChatId 
-                          ? 'bg-gray-100 text-gray-900' 
-                          : 'text-gray-700 hover:bg-gray-50'
-                      }`}
-                      onClick={() => setSelectedChatId(chat.id)}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex-1 min-w-0">
-                          <p className="font-medium truncate">{chat.title ?? 'Chat sem título'}</p>
-                          {chat.last_message_at && (
-                            <p className="text-xs text-gray-500 mt-0.5">
-                              {new Date(chat.last_message_at).toLocaleTimeString('pt-BR', { 
-                                hour: '2-digit', 
-                                minute: '2-digit' 
-                              })}
-                            </p>
-                          )}
-                        </div>
-                    <button
-                      type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteChat(chat.id);
-                          }}
-                      disabled={deletingChatId === chat.id}
-                          className="text-xs text-gray-400 hover:text-red-600 disabled:opacity-50 flex-shrink-0"
-                          title="Excluir"
-                    >
-                          ×
-                    </button>
-                  </div>
-                </div>
-              ))}
-                  {!filteredChats.length && (
-                    <p className="text-xs text-gray-500 text-center py-4">
-                      {selectedNotebookId ? 'Crie um chat para começar' : 'Selecione um notebook'}
-                    </p>
-                  )}
+        {/* Interações do dia */}
+        <div className="px-5 pb-4">
+          <div
+            className="rounded-[8px] border border-[#e6e6e6] bg-white p-5"
+            style={{ boxShadow: '0px 2px 4px rgba(0,0,0,0.06)' }}
+          >
+            <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center gap-1">
+                <span className="text-sm font-medium text-[#565656] tracking-[0.21px]">Interações do dia</span>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                  <path d="M4 6l4 4 4-4" stroke="#565656" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+              </div>
+              <span className="text-sm text-[#565656] tracking-[0.21px]">
+                {chats.length} de {Math.max(chats.length, 15)}
+              </span>
+            </div>
+            <div className="relative h-1 rounded-full overflow-hidden">
+              <div className="absolute inset-0 rounded-full" style={{ background: '#005c83', opacity: 0.2 }} />
+              <div
+                className="absolute left-0 top-0 bottom-0 rounded-full transition-all"
+                style={{ background: '#005c83', width: `${Math.min((chats.length / 15) * 100, 100)}%` }}
+              />
             </div>
           </div>
-            </aside>
+        </div>
 
-            {/* Área de Chat */}
-            <div className="flex-1 flex flex-col overflow-hidden bg-white">
-              <div className="flex-1 overflow-y-auto">
-                <div className="max-w-3xl mx-auto px-4 py-6 space-y-6">
-                  {messages.length === 0 ? (
-                    <div className="flex items-center justify-center h-full">
-                      <div className="text-center">
-                        <h3 className="text-lg font-semibold text-gray-900 mb-2">Como posso ajudar?</h3>
-                        <p className="text-sm text-gray-500">Faça uma pergunta sobre seus documentos</p>
-                      </div>
-                    </div>
-                  ) : (
-                    messages.map((message) => {
-                      const coverage = resolveCoverage(message.metadata ?? null);
-                      const draft = getFeedbackDraft(message.id);
-                      return (
-                        <div
-                          key={message.id}
-                          className={`flex gap-4 ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                        >
-                          {message.role === 'assistant' && (
-                            <div className="flex-shrink-0 w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center text-sm font-semibold">
-                              AI
-                            </div>
-                          )}
-                          <div className={`flex-1 max-w-[85%] ${message.role === 'user' ? 'order-2' : ''}`}>
-                            <div
-                              className={`rounded-2xl px-4 py-3 ${
-                                message.role === 'user' ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-900'
-                              }`}
-                            >
-                              {message.pending && message.role === 'assistant' ? (
-                                <div className="min-w-[220px]">
-                                  {/* Passos de progresso — visíveis enquanto sem texto */}
-                                  {message.content.length === 0 && (
-                                    <div className="space-y-1.5 mb-2">
-                                      {(message.progressSteps ?? []).length === 0 ? (
-                                        <div className="flex items-center gap-2 text-gray-500">
-                                          <span className="inline-flex h-2 w-2 animate-ping rounded-full bg-gray-400" />
-                                          <span className="text-sm">Iniciando...</span>
+        {/* Footer */}
+        <div
+          className="flex items-center justify-between p-3"
+          style={{ borderTop: '0.5px solid #e6e6e6', background: '#f9f9f9' }}
+        >
+          <div className="flex items-center gap-2 p-2">
+            <div className="w-5 h-5 rounded bg-[#303030] flex items-center justify-center flex-shrink-0">
+              <span className="text-[8px] font-bold text-white">S</span>
+            </div>
+            <span className="text-xs font-semibold text-[#a1a1a1] tracking-[0.18px]">v1.0.0</span>
+          </div>
+          <button
+            type="button"
+            className="flex items-center gap-1 py-1 pl-2 pr-1.5 rounded-[8px] text-sm font-medium text-[#c45f5f] hover:bg-rose-50 transition-colors"
+          >
+            Sair
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+              <path d="M13.333 13.333L16.667 10m0 0l-3.334-3.333M16.667 10H7.5M10 13.333c0 1.334 0 2 -.333 2.5a2.5 2.5 0 01-1 .834C8.167 17 7.5 17 6.167 17H5.833C4.5 17 3.833 17 3.333 16.667a2.5 2.5 0 01-1-.834C2 15.333 2 14.667 2 13.333V6.667c0-1.334 0-2 .333-2.5a2.5 2.5 0 011-.834C3.833 3 4.5 3 5.833 3h.334C7.5 3 8.167 3 8.667 3.333a2.5 2.5 0 011 .834C10 4.667 10 5.333 10 6.667" stroke="#c45f5f" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+            </svg>
+          </button>
+        </div>
+      </aside>
+
+      {/* ── MODAL: Novo agente ───────────────────────────── */}
+      {showNotebookForm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center"
+          style={{ background: 'rgba(48,48,48,0.4)', backdropFilter: 'blur(2px)' }}
+          onClick={() => setShowNotebookForm(false)}
+        >
+          <div
+            className="relative w-[440px] rounded-[12px] bg-white p-6 space-y-5"
+            style={{ boxShadow: '0px 8px 32px rgba(0,0,0,0.12)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between">
+              <p className="text-base font-medium text-[#303030] tracking-[0.24px]">Novo agente</p>
+              <button
+                type="button"
+                onClick={() => setShowNotebookForm(false)}
+                className="p-1 rounded-[4px] text-[#a1a1a1] hover:text-[#565656] hover:bg-[#f0edea] transition-colors"
+              >
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                  <path d="M15 5L5 15M5 5l10 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                </svg>
+              </button>
+            </div>
+
+            {/* Form */}
+            <form onSubmit={handleNotebookSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-[#a1a1a1] uppercase tracking-wider">Nome</label>
+                <input
+                  type="text"
+                  placeholder="Ex: Contratos de locação"
+                  value={notebookForm.name}
+                  onChange={(e) => setNotebookForm((prev) => ({ ...prev, name: e.target.value }))}
+                  className="w-full rounded-[8px] border border-[#e6e6e6] bg-[#f9f9f9] px-4 py-2.5 text-sm text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none transition-colors"
+                  required
+                  autoFocus
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-semibold text-[#a1a1a1] uppercase tracking-wider">Descrição <span className="normal-case font-normal">(opcional)</span></label>
+                <textarea
+                  placeholder="Descreva o que este agente deve responder..."
+                  value={notebookForm.description}
+                  onChange={(e) => setNotebookForm((prev) => ({ ...prev, description: e.target.value }))}
+                  className="w-full rounded-[8px] border border-[#e6e6e6] bg-[#f9f9f9] px-4 py-2.5 text-sm text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none resize-none transition-colors"
+                  rows={3}
+                />
+              </div>
+
+              {documents.length > 0 && (
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-semibold text-[#a1a1a1] uppercase tracking-wider">Documentos</label>
+                  <div className="max-h-44 overflow-y-auto rounded-[8px] border border-[#e6e6e6] bg-[#f9f9f9] p-2 space-y-0.5">
+                    {documents.map((doc) => (
+                      <label
+                        key={doc.id}
+                        className="flex items-center gap-3 px-2 py-2 rounded-[6px] cursor-pointer hover:bg-[#f0edea] transition-colors"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={notebookForm.documentIds.includes(doc.id)}
+                          onChange={() => handleDocumentSelection(doc.id)}
+                          className="rounded accent-[#005c83] flex-shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-sm text-[#303030] truncate">{doc.title ?? doc.original_filename}</p>
+                          <p className="text-[11px] text-[#a1a1a1]">{statusLabel(doc.status)}</p>
+                        </div>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowNotebookForm(false)}
+                  className="flex-1 rounded-[8px] border border-[#e6e6e6] py-2.5 text-sm font-medium text-[#565656] hover:bg-[#f0edea] transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingNotebook}
+                  className="flex-1 rounded-[8px] py-2.5 text-sm font-medium text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  style={{ background: '#005c83' }}
+                >
+                  {creatingNotebook ? 'Criando...' : 'Criar agente'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── MAIN ─────────────────────────────────────────── */}
+      <main className="flex flex-1 overflow-hidden">
+
+        {/* CHAT AREA */}
+        <div className="flex flex-col flex-1 overflow-hidden bg-white">
+
+          {/* Chat header */}
+          <header
+            className="flex-shrink-0 flex gap-10 items-center px-5 py-5 bg-white"
+            style={{ borderBottom: '0.5px solid #e6e6e6' }}
+          >
+            <div className="flex-1 min-w-0">
+              <p className="text-base font-medium text-[#303030] truncate tracking-[0.24px]">
+                {selectedChat?.title ?? selectedNotebook?.name ?? 'Como posso ajudar?'}
+              </p>
+              {selectedChat && selectedNotebook && (
+                <p className="text-xs text-[#989899] truncate tracking-[0.18px] mt-0.5">
+                  {selectedNotebook.name}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowDocumentsPanel(!showDocumentsPanel)}
+              className="flex-shrink-0 flex items-center gap-2 bg-white border border-[#ececec] rounded-[4px] px-2 py-1 text-sm font-medium text-[#565656] hover:bg-[#f0edea] transition-colors"
+              style={{ boxShadow: '0px 1px 2px rgba(0,0,0,0.04)' }}
+            >
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <path d="M1.667 10S4.444 4.167 10 4.167 18.333 10 18.333 10 15.556 15.833 10 15.833 1.667 10 1.667 10z" stroke="#565656" strokeWidth="1.5" strokeLinejoin="round"/>
+                <circle cx="10" cy="10" r="2.5" stroke="#565656" strokeWidth="1.5"/>
+              </svg>
+              {showDocumentsPanel ? 'Ver contrato' : 'Documentos'}
+            </button>
+          </header>
+
+          {/* Messages */}
+          <div className="flex-1 overflow-y-auto">
+            <div className="max-w-[720px] mx-auto px-5 pt-10 pb-4 space-y-10">
+              {messages.length === 0 ? (
+                <div className="flex items-center justify-center h-64">
+                  <div className="text-center">
+                    <h3 className="text-xl font-medium text-[#303030] tracking-[0.24px] mb-2">Como posso ajudar?</h3>
+                    <p className="text-sm text-[#a1a1a1] tracking-[0.18px]">Faça uma pergunta sobre seus documentos</p>
+                  </div>
+                </div>
+              ) : (
+                messages.map((message) => {
+                  const coverage = resolveCoverage(message.metadata ?? null);
+                  const draft = getFeedbackDraft(message.id);
+                  return (
+                    <div key={message.id} className={`flex flex-col ${message.role === 'user' ? 'items-end' : 'items-start'}`}>
+                      {message.role === 'user' ? (
+                        <div className="max-w-[600px] rounded-[8px] px-5 py-3" style={{ background: '#f0edea' }}>
+                          <p className="text-base font-medium text-[#303030] leading-[26px] tracking-[0.24px] whitespace-pre-wrap">
+                            {message.content}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="max-w-[600px] w-full">
+                          {/* Content */}
+                          {message.pending ? (
+                            <div className="min-w-[220px]">
+                              {message.content.length === 0 && (
+                                <div className="space-y-2 mb-3">
+                                  {(message.progressSteps ?? []).length === 0 ? (
+                                    <div className="flex items-center gap-2">
+                                      <span className="inline-flex h-2 w-2 animate-ping rounded-full" style={{ background: '#005c83' }} />
+                                      <span className="text-sm text-[#a1a1a1] tracking-[0.21px]">Iniciando...</span>
+                                    </div>
+                                  ) : (
+                                    (message.progressSteps ?? []).map((step, i) => {
+                                      const isLast = i === (message.progressSteps ?? []).length - 1;
+                                      return (
+                                        <div key={i} className="flex items-center gap-2">
+                                          {isLast ? (
+                                            <span className="inline-flex h-3 w-3 flex-shrink-0 rounded-full border-2 animate-spin" style={{ borderColor: '#005c83', borderTopColor: 'transparent' }} />
+                                          ) : (
+                                            <svg className="h-3 w-3 flex-shrink-0 text-emerald-500" viewBox="0 0 12 12" fill="none">
+                                              <circle cx="6" cy="6" r="6" fill="currentColor" opacity="0.15"/>
+                                              <path d="M3.5 6l2 2 3-3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                                            </svg>
+                                          )}
+                                          <span className={`text-xs tracking-[0.18px] ${isLast ? 'text-[#565656] font-medium' : 'text-[#a1a1a1]'}`}>{step}</span>
                                         </div>
-                                      ) : (
-                                        (message.progressSteps ?? []).map((step, i) => {
-                                          const isLast = i === (message.progressSteps ?? []).length - 1;
-                                          return (
-                                            <div key={i} className="flex items-center gap-2">
-                                              {isLast ? (
-                                                <span className="inline-flex h-3 w-3 flex-shrink-0 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin" />
-                                              ) : (
-                                                <svg className="h-3 w-3 flex-shrink-0 text-green-500" viewBox="0 0 12 12" fill="none">
-                                                  <circle cx="6" cy="6" r="6" fill="currentColor" opacity="0.15" />
-                                                  <path d="M3.5 6l2 2 3-3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                                                </svg>
-                                              )}
-                                              <span className={`text-xs ${isLast ? 'text-gray-700 font-medium' : 'text-gray-400'}`}>
-                                                {step}
-                                              </span>
-                                            </div>
-                                          );
-                                        })
-                                      )}
-                                    </div>
-                                  )}
-                                  {/* Texto streaming — aparece quando o primeiro token chega */}
-                                  {message.content.length > 0 && (
-                                    <div className="text-sm leading-relaxed">
-                                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-                                        {formatMessageContent(message.content)}
-                                      </ReactMarkdown>
-                                      <span className="inline-block w-0.5 h-4 bg-indigo-500 animate-pulse ml-0.5 align-text-bottom" />
-                                    </div>
+                                      );
+                                    })
                                   )}
                                 </div>
-                              ) : (
-                                <div className={`text-sm leading-relaxed ${message.pending ? 'opacity-70' : ''}`}>
+                              )}
+                              {message.content.length > 0 && (
+                                <div className="text-base font-medium text-[#303030] leading-[26px] tracking-[0.24px]">
                                   <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                                     {formatMessageContent(message.content)}
                                   </ReactMarkdown>
+                                  <span className="inline-block w-0.5 h-5 animate-pulse ml-0.5 align-text-bottom" style={{ background: '#005c83' }} />
                                 </div>
                               )}
-                              {message.citations && message.citations.length > 0 && !message.pending && (
-                                <div className="mt-3 pt-3 border-t border-gray-300 text-xs text-gray-500">
-                                  <p className="font-medium mb-1">Referências:</p>
-                                  <div className="flex flex-wrap gap-2">
-                                    {message.citations.map((citation) => (
-                                      <span key={citation.document_id + citation.label} className="px-2 py-1 bg-gray-200 rounded">
-                                        {citation.label}
-                                      </span>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-                              {coverage && !message.pending && (
-                                <p className="mt-3 text-[11px] uppercase tracking-wide text-gray-500">
-                                  Cobertura automática: {coverage.retrieved} de {coverage.total ?? '?'} documentos por similaridade • {coverage.forced}{' '}
-                                  complementares forçados
-                                </p>
-                              )}
-                              {message.role === 'assistant' && !message.pending && (
-                                <div className="mt-4 rounded-2xl border border-gray-200 bg-white/80 p-3 text-xs text-gray-700">
+                            </div>
+                          ) : (
+                            <div className={`text-base font-medium text-[#303030] leading-[26px] tracking-[0.24px] ${message.pending ? 'opacity-70' : ''}`}>
+                              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                                {formatMessageContent(message.content)}
+                              </ReactMarkdown>
+                            </div>
+                          )}
+
+                          {/* Citations */}
+                          {message.citations && message.citations.length > 0 && !message.pending && (
+                            <p className="mt-3 text-xs font-medium text-[#989899] uppercase tracking-[0.18px] truncate">
+                              {message.citations.map((c) => c.label).join(' · ')}
+                            </p>
+                          )}
+
+                          {/* Coverage */}
+                          {coverage && !message.pending && (
+                            <p className="mt-1.5 text-[11px] uppercase tracking-wide text-[#989899]">
+                              {coverage.retrieved} de {coverage.total ?? '?'} docs · {coverage.forced} complementares
+                            </p>
+                          )}
+
+                          {/* Actions */}
+                          {!message.pending && (
+                            <div className="mt-5 space-y-4">
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  title="Copiar resposta"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(message.content).then(
+                                      () => addToast('Copiado para a área de transferência', 'success'),
+                                      () => addToast('Não foi possível copiar', 'error')
+                                    );
+                                  }}
+                                  className="p-0.5 rounded-[4px] text-[#989899] hover:text-[#565656] hover:bg-[#f0edea] transition-colors"
+                                >
+                                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                                    <rect x="6.5" y="6.5" width="10" height="10" rx="2" stroke="currentColor" strokeWidth="1.5"/>
+                                    <path d="M3.5 13.5V3.5h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                                  </svg>
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Útil"
+                                  onClick={() => handleFeedbackChoice(message.id, 'useful')}
+                                  className={`p-0.5 rounded-[4px] transition-colors hover:bg-[#f0edea] ${draft.rating === 'useful' ? 'text-[#005c83]' : 'text-[#989899] hover:text-[#565656]'}`}
+                                >
+                                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                                    <path d="M6.667 9.167L10 2.5l1.25 1.25v4.583h5L15 16.667H5.833v-5l.834-2.5z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/>
+                                    <path d="M5.833 9.167v7.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                                  </svg>
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Incorreta"
+                                  onClick={() => handleFeedbackChoice(message.id, 'incorrect')}
+                                  className={`p-0.5 rounded-[4px] transition-colors hover:bg-[#f0edea] ${draft.rating === 'incorrect' ? 'text-rose-500' : 'text-[#989899] hover:text-[#565656]'}`}
+                                >
+                                  <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                                    <path d="M13.333 10.833L10 17.5l-1.25-1.25v-4.583h-5L5 3.333h9.167v5l-.834 2.5z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/>
+                                    <path d="M14.167 10.833v-7.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                                  </svg>
+                                </button>
+                              </div>
+
+                              {draft.rating && draft.status !== 'sent' && (
+                                <div className="rounded-[8px] border border-[#e6e6e6] bg-[#f9f9f9] p-4 space-y-3">
                                   <div className="flex flex-wrap items-center gap-2">
-                                    <span className="font-medium text-gray-900">Como foi esta resposta?</span>
+                                    <span className="text-xs font-medium text-[#303030]">Como foi esta resposta?</span>
                                     {([
                                       { value: 'useful', label: 'Útil' },
                                       { value: 'incomplete', label: 'Incompleta' },
@@ -837,233 +875,352 @@ export default function Home() {
                                         key={option.value}
                                         type="button"
                                         onClick={() => handleFeedbackChoice(message.id, option.value)}
-                                        className={`rounded-full border px-3 py-1 transition text-xs ${
-                                          draft.rating === option.value
-                                            ? 'bg-gray-900 text-white border-gray-900'
-                                            : 'border-gray-300 text-gray-600 hover:border-gray-400'
-                                        }`}
+                                        className="rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+                                        style={{
+                                          background: draft.rating === option.value ? '#303030' : 'white',
+                                          color: draft.rating === option.value ? 'white' : '#565656',
+                                          borderColor: draft.rating === option.value ? '#303030' : '#e6e6e6'
+                                        }}
                                       >
                                         {option.label}
                                       </button>
                                     ))}
                                   </div>
-                                  {draft.rating && (
-                                    <div className="mt-3 space-y-2">
-                                      <textarea
-                                        className="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs focus:border-gray-500 focus:outline-none"
-                                        placeholder="Explique o que faltou (opcional)"
-                                        value={draft.notes}
-                                        onChange={(event) => handleFeedbackFieldChange(message.id, 'notes', event.target.value)}
-                                      />
-                                      <textarea
-                                        className="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs focus:border-gray-500 focus:outline-none"
-                                        placeholder="Cole uma versão corrigida para reaproveitarmos (opcional)"
-                                        value={draft.revisedAnswer}
-                                        onChange={(event) => handleFeedbackFieldChange(message.id, 'revisedAnswer', event.target.value)}
-                                      />
-                                      <div className="flex items-center gap-3">
-                                        <button
-                                          type="button"
-                                          onClick={() => handleSubmitFeedback(message.id)}
-                                          disabled={draft.status === 'saving'}
-                                          className="rounded-full bg-gray-900 px-4 py-1 text-white text-xs font-semibold disabled:opacity-50"
-                                        >
-                                          {draft.status === 'saving' ? 'Enviando...' : 'Enviar feedback'}
-                                        </button>
-                                        {draft.status === 'sent' && <span className="text-emerald-600">Enviado ✓</span>}
-                                      </div>
-                                    </div>
-                                  )}
+                                  <textarea
+                                    className="w-full rounded-[8px] border border-[#e6e6e6] bg-white px-3 py-2 text-xs text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none resize-none"
+                                    placeholder="Explique o que faltou (opcional)"
+                                    value={draft.notes}
+                                    onChange={(e) => handleFeedbackFieldChange(message.id, 'notes', e.target.value)}
+                                    rows={2}
+                                  />
+                                  <textarea
+                                    className="w-full rounded-[8px] border border-[#e6e6e6] bg-white px-3 py-2 text-xs text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none resize-none"
+                                    placeholder="Cole uma versão corrigida para reaproveitarmos (opcional)"
+                                    value={draft.revisedAnswer}
+                                    onChange={(e) => handleFeedbackFieldChange(message.id, 'revisedAnswer', e.target.value)}
+                                    rows={2}
+                                  />
+                                  <div className="flex items-center gap-3">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSubmitFeedback(message.id)}
+                                      disabled={draft.status === 'saving'}
+                                      className="rounded-full px-4 py-1 text-xs font-semibold text-white disabled:opacity-50 transition-colors"
+                                      style={{ background: '#303030' }}
+                                    >
+                                      {draft.status === 'saving' ? 'Enviando...' : 'Enviar feedback'}
+                                    </button>
+                                  </div>
                                 </div>
                               )}
-                            </div>
-                          </div>
-                          {message.role === 'user' && (
-                            <div className="flex-shrink-0 w-8 h-8 rounded-full bg-gray-900 flex items-center justify-center text-xs font-semibold text-white order-3">
-                              V
+                              {draft.status === 'sent' && (
+                                <span className="text-xs text-emerald-600 tracking-[0.18px]">Feedback enviado ✓</span>
+                              )}
                             </div>
                           )}
                         </div>
-                      );
-                    })
-                  )}
-                </div>
-            </div>
-
-              {/* Input de mensagem */}
-              <div className="flex-shrink-0 border-t border-gray-200 bg-white p-4">
-                {/* Toggle RAG mode */}
-                <div className="max-w-3xl mx-auto flex items-center gap-3 mb-3">
-                  <span className="text-xs text-gray-400 font-medium">Modo de busca:</span>
-                  <div className="flex rounded-lg border border-gray-200 overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => setRagMode('passive')}
-                      className={`px-3 py-1 text-xs font-medium transition-colors ${
-                        ragMode === 'passive'
-                          ? 'bg-gray-900 text-white'
-                          : 'bg-white text-gray-500 hover:bg-gray-50'
-                      }`}
-                    >
-                      RAG Passivo
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRagMode('agentic')}
-                      className={`px-3 py-1 text-xs font-medium transition-colors ${
-                        ragMode === 'agentic'
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-white text-gray-500 hover:bg-gray-50'
-                      }`}
-                    >
-                      RAG Agêntico
-                    </button>
-                  </div>
-                  {ragMode === 'agentic' && (
-                    <span className="text-xs text-indigo-500">investiga em múltiplos turnos · mais lento</span>
-                  )}
-                </div>
-
-                <form 
-                  className="max-w-3xl mx-auto flex gap-3" 
-                  onSubmit={handleSendMessage}
-                >
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(event) => setChatInput(event.target.value)}
-                    placeholder="Mensagem..."
-                    className="flex-1 rounded-lg border border-gray-300 px-4 py-2.5 text-sm focus:border-gray-400 focus:outline-none focus:ring-1 focus:ring-gray-400"
-                    disabled={!selectedChatId || sendingMessage}
-              />
-              <button
-                type="submit"
-                    disabled={!selectedChatId || sendingMessage || !chatInput.trim()}
-                    className={`rounded-lg px-6 py-2.5 text-sm font-medium text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                      ragMode === 'agentic' ? 'bg-indigo-600 hover:bg-indigo-500' : 'bg-gray-900 hover:bg-gray-800'
-                    }`}
-              >
-                {sendingMessage ? (ragMode === 'agentic' ? 'Investigando...' : 'Enviando...') : 'Enviar'}
-              </button>
-            </form>
-          </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+              <div className="h-2" />
             </div>
           </div>
-        </main>
 
-        {/* Sidebar Direita - Documentos (ocultável) */}
-        {showDocumentsPanel && (
-          <aside className="flex-shrink-0 w-80 border-l border-gray-200 bg-white overflow-y-auto">
-            <div className="p-4">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="text-sm font-semibold text-gray-900">Documentos</h2>
-                <button
-                  type="button"
-                  onClick={() => setShowDocumentsPanel(false)}
-                  className="text-xs text-gray-500 hover:text-gray-700"
-                  title="Ocultar"
+          {/* Input area */}
+          <div
+            className="flex-shrink-0 px-5 pb-3 pt-3 flex flex-col gap-3 items-center"
+            style={{ background: 'linear-gradient(to bottom, white 0%, #f9f9f9 100%)' }}
+          >
+            {/* Message input */}
+            <form onSubmit={handleSendMessage} className="w-full max-w-[720px]">
+              <div className="relative w-full" style={{ height: 112 }}>
+
+                {/* Camada de baixo — container cinza com botões */}
+                <div
+                  className="absolute inset-0"
+                  style={{
+                    background: '#f9f9f9',
+                    border: '0.5px solid #e6e6e6',
+                    borderRadius: 20,
+                    boxShadow: '0px 2px 4px rgba(0,0,0,0.06)'
+                  }}
                 >
-                  ×
-                </button>
-              </div>
-
-              {/* Upload de documentos */}
-              <div className="mb-6 p-4 border border-gray-200 rounded-lg bg-gray-50">
-                <h3 className="text-xs font-semibold text-gray-900 mb-3">Upload</h3>
-                <form onSubmit={handleUpload} className="space-y-3">
-                  <input
-                    type="text"
-                    name="title"
-                    placeholder="Título (opcional)"
-                    className="w-full rounded-lg border border-gray-200 px-3 py-2 text-xs focus:border-gray-400 focus:outline-none"
-                  />
-                  <input
-                    type="file"
-                    name="files"
-                    accept="application/pdf,image/png,image/jpeg"
-                    className="w-full text-xs"
-                    multiple
-                    required
-                  />
-                  <button
-                    type="submit"
-                    disabled={uploading}
-                    className="w-full rounded-lg bg-gray-900 px-3 py-2 text-xs font-medium text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {uploading ? 'Processando...' : 'Enviar'}
-                  </button>
-                </form>
-              </div>
-
-              {/* Lista de documentos */}
-              <div className="space-y-2">
-                {documents.map((document) => (
-                  <article 
-                    key={document.id} 
-                    className="rounded-lg border border-gray-200 p-3 hover:bg-gray-50 transition-colors"
-                  >
-                    <div className="flex items-start justify-between gap-2 mb-2">
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-medium text-gray-900 truncate">
-                          {document.title ?? document.original_filename}
-                        </p>
-                        <p className="text-xs text-gray-500 mt-0.5">
-                          {new Date(document.created_at).toLocaleDateString('pt-BR')}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5 flex-shrink-0">
-                        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${statusBadge(document.status)}`}>
-                          {statusLabel(document.status)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteDocument(document.id)}
-                          disabled={deletingDocumentId === document.id}
-                          className="text-xs text-gray-400 hover:text-red-600 disabled:opacity-50"
-                          title="Excluir"
-                        >
-                          ×
-                        </button>
+                  {/* Mic + Deep Thinking — inferior esquerdo */}
+                  <div className="absolute bottom-[7.5px] left-[7.5px] flex items-center gap-1.5">
+                    <div
+                      className="flex items-center justify-center p-1"
+                      style={{
+                        background: 'white',
+                        border: '0.5px solid #e6e6e6',
+                        borderRadius: '4px 4px 4px 12px',
+                        boxShadow: '0px 2px 2px rgba(0,0,0,0.06)'
+                      }}
+                    >
+                      <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                        <rect x="7.5" y="2.5" width="5" height="8.333" rx="2.5" stroke="#565656" strokeWidth="1.5" strokeLinejoin="round"/>
+                        <path d="M4.167 9.167a5.833 5.833 0 0011.666 0" stroke="#565656" strokeWidth="1.5" strokeLinecap="round"/>
+                        <path d="M10 15v2.5" stroke="#565656" strokeWidth="1.5" strokeLinecap="round"/>
+                      </svg>
+                    </div>
+                    <div className="relative group/brain">
+                      <button
+                        type="button"
+                        onClick={() => setRagMode(ragMode === 'passive' ? 'agentic' : 'passive')}
+                        className="flex items-center justify-center p-1 transition-colors"
+                        style={{
+                          background: ragMode === 'agentic' ? '#005c83' : 'white',
+                          border: `0.5px solid ${ragMode === 'agentic' ? '#005c83' : '#e6e6e6'}`,
+                          borderRadius: '4px 4px 12px 4px',
+                          boxShadow: '0px 2px 2px rgba(0,0,0,0.06)'
+                        }}
+                      >
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={ragMode === 'agentic' ? 'white' : '#565656'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M13 3l0 7l6 0l-8 11l0 -7l-6 0l8 -11"/>
+                        </svg>
+                      </button>
+                      <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2 py-1 rounded text-[11px] font-medium text-white whitespace-nowrap pointer-events-none opacity-0 group-hover/brain:opacity-100 transition-opacity duration-150" style={{ background: '#303030' }}>
+                        Deep Thinking
                       </div>
                     </div>
-                    {document.summary && (
-                      <div className="mt-2">
-                        <button
-                          type="button"
-                          onClick={() => toggleDocumentSummary(document.id)}
-                          className="text-xs text-gray-600 hover:text-gray-900 font-medium flex items-center gap-1 w-full text-left"
-                        >
-                          <span>{expandedSummaries[document.id] ? '▼' : '▶'}</span>
-                          <span>Resumo</span>
-                        </button>
-                        {expandedSummaries[document.id] && (
-                          <p className="mt-2 text-xs text-gray-600 leading-relaxed pl-4">
-                            {document.summary}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </article>
-                ))}
-                {!documents.length && (
-                  <p className="text-xs text-gray-500 text-center py-4">Nenhum documento ainda</p>
-                )}
-              </div>
-            </div>
-          </aside>
-        )}
+                  </div>
 
-        {/* Botão para mostrar sidebar de documentos quando oculta */}
-        {!showDocumentsPanel && (
-          <button
-            type="button"
-            onClick={() => setShowDocumentsPanel(true)}
-            className="fixed right-4 top-1/2 -translate-y-1/2 bg-gray-900 text-white rounded-l-lg px-2 py-4 text-xs hover:bg-gray-800 transition-colors z-10"
-            title="Mostrar documentos"
+                  {/* Ring + Enviar — inferior direito */}
+                  <div className="absolute bottom-[7.5px] right-[7.5px] flex items-center gap-2">
+                    {selectedChatId && (() => {
+                      const CONTEXT_MAX = 20;
+                      const completed = messages.filter((m) => !m.pending).length;
+                      const fill = Math.min(completed / CONTEXT_MAX, 1);
+                      const r = 7;
+                      const circ = 2 * Math.PI * r;
+                      const dash = circ * fill;
+                      const ringColor = fill >= 0.9 ? '#e85c5c' : fill >= 0.6 ? '#d97706' : '#005c83';
+                      return (
+                        <svg
+                          width="16" height="16" viewBox="0 0 16 16" fill="none"
+                          style={{ transform: 'rotate(-90deg)', flexShrink: 0 }}
+                          title={`Memória de contexto: ${completed}/${CONTEXT_MAX} mensagens`}
+                        >
+                          <circle cx="8" cy="8" r={r} stroke="#e6e6e6" strokeWidth="2" fill="none" />
+                          <circle
+                            cx="8" cy="8" r={r}
+                            stroke={ringColor}
+                            strokeWidth="2"
+                            fill="none"
+                            strokeDasharray={`${dash} ${circ - dash}`}
+                            strokeLinecap="round"
+                            style={{ transition: 'stroke-dasharray 0.4s ease, stroke 0.4s ease' }}
+                          />
+                        </svg>
+                      );
+                    })()}
+                    <button
+                      type="submit"
+                      disabled={!selectedChatId || sendingMessage || !chatInput.trim()}
+                      className="flex items-center gap-2 px-2 py-1 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                      style={{
+                        background: chatInput.trim() ? '#005c83' : '#ededed',
+                        borderRadius: '4px 4px 12px 4px'
+                      }}
+                    >
+                      <span className="text-sm font-medium" style={{ color: chatInput.trim() ? 'white' : '#a1a1a1' }}>
+                        {sendingMessage ? (ragMode === 'agentic' ? 'Investigando...' : 'Enviando...') : 'Enviar'}
+                      </span>
+                      <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                        <path d="M16.667 4.167v5a2.5 2.5 0 01-2.5 2.5H3.333" stroke={chatInput.trim() ? 'white' : '#a1a1a1'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                        <path d="M6.667 9.167L3.333 11.667M3.333 11.667l3.334 2.5" stroke={chatInput.trim() ? 'white' : '#a1a1a1'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Camada de cima — área de texto branca */}
+                <div
+                  className="absolute top-0 left-0 right-0 overflow-hidden"
+                  style={{
+                    height: 68,
+                    background: 'white',
+                    border: '0.5px solid #e6e6e6',
+                    borderRadius: 20,
+                    zIndex: 2
+                  }}
+                >
+                  <textarea
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if (selectedChatId && !sendingMessage && chatInput.trim()) {
+                          (e.currentTarget.closest('form') as HTMLFormElement)?.requestSubmit();
+                        }
+                      }
+                    }}
+                    placeholder="Escreva aqui a sua dúvida..."
+                    className="absolute font-medium text-[#303030] placeholder-[#a1a1a1] outline-none bg-transparent resize-none tracking-[0.24px]"
+                    style={{ top: 15.5, left: 15.5, right: 15.5, bottom: 0, fontSize: 16, lineHeight: '20px' }}
+                    disabled={!selectedChatId || sendingMessage}
+                    rows={1}
+                  />
+                </div>
+
+              </div>
+            </form>
+
+            <p className="text-xs text-[#a1a1a1] text-center tracking-[0.18px] w-full max-w-[720px]">
+              "Sanama Consultas Contratuais" usa IA e pode cometer erros. Verifique sempre o documento original.
+            </p>
+          </div>
+        </div>
+
+        {/* ── DOCUMENTS PANEL ──────────────────────────────── */}
+        {showDocumentsPanel && (
+          <div
+            className="flex-shrink-0 w-80 flex flex-col overflow-hidden"
+            style={{ background: '#f9f9f9', borderLeft: '0.5px solid #e6e6e6' }}
           >
-            Doc
-          </button>
+            {/* Header */}
+            <div
+              className="flex-shrink-0 flex items-center gap-4 px-5 py-5"
+              style={{ borderBottom: '0.5px solid #e6e6e6' }}
+            >
+              <button
+                type="button"
+                onClick={() => setShowDocumentsPanel(false)}
+                className="flex-shrink-0 flex items-center justify-center p-1 rounded-[4px]"
+                style={{ background: '#f0edea', border: '0.5px solid rgba(161,161,161,0.5)' }}
+              >
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                  <path d="M15 5L5 15M5 5l10 10" stroke="#565656" strokeWidth="1.5" strokeLinecap="round"/>
+                </svg>
+              </button>
+              <p className="flex-1 text-base font-medium text-[#303030] text-center truncate tracking-[0.24px]">
+                Documentos
+              </p>
+            </div>
+
+            {/* Upload */}
+            <div className="flex-shrink-0 p-4" style={{ borderBottom: '0.5px solid #e6e6e6' }}>
+              <form onSubmit={handleUpload} className="space-y-2">
+                <p className="text-[11px] font-semibold text-[#a1a1a1] uppercase tracking-wider mb-2">Upload</p>
+                <input
+                  type="text"
+                  name="title"
+                  placeholder="Título (opcional)"
+                  className="w-full rounded-[8px] border border-[#e6e6e6] bg-white px-3 py-2 text-xs text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none"
+                />
+                <input
+                  type="file"
+                  name="files"
+                  accept="application/pdf,image/png,image/jpeg"
+                  className="w-full text-xs text-[#565656]"
+                  multiple
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={uploading}
+                  className="w-full rounded-[8px] py-2 text-xs font-medium text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  style={{ background: '#303030' }}
+                >
+                  {uploading ? 'Processando...' : 'Enviar'}
+                </button>
+              </form>
+            </div>
+
+            {/* Document list */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-2">
+              {documents.map((doc) => (
+                <article
+                  key={doc.id}
+                  className="rounded-[8px] border border-[#e6e6e6] p-3 bg-white transition-colors hover:bg-[#f0edea]"
+                >
+                  <div className="flex items-start justify-between gap-2 mb-1.5">
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-medium text-[#303030] truncate tracking-[0.18px]">
+                        {doc.title ?? doc.original_filename}
+                      </p>
+                      <p className="text-[11px] text-[#a1a1a1] mt-0.5 tracking-[0.18px]">
+                        {new Date(doc.created_at).toLocaleDateString('pt-BR')}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${statusBadge(doc.status)}`}>
+                        {statusLabel(doc.status)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDocument(doc.id)}
+                        disabled={deletingDocumentId === doc.id}
+                        title="Excluir"
+                        className="text-[#a1a1a1] hover:text-rose-500 disabled:opacity-50 text-sm"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                  {doc.summary && (
+                    <div className="mt-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleDocumentSummary(doc.id)}
+                        className="text-xs text-[#565656] hover:text-[#303030] font-medium flex items-center gap-1 w-full text-left"
+                      >
+                        <span className="text-[10px]">{expandedSummaries[doc.id] ? '▼' : '▶'}</span>
+                        <span>Resumo</span>
+                      </button>
+                      {expandedSummaries[doc.id] && (
+                        <p className="mt-2 text-xs text-[#565656] leading-relaxed pl-4">
+                          {doc.summary}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </article>
+              ))}
+              {!documents.length && (
+                <p className="text-xs text-[#a1a1a1] text-center py-4">Nenhum documento ainda</p>
+              )}
+            </div>
+          </div>
         )}
+      </main>
+
+      {/* ── TOASTS ───────────────────────────────────────── */}
+      <div className="fixed bottom-5 right-5 z-[100] flex flex-col gap-2 pointer-events-none">
+        {toasts.map((toast) => (
+          <div
+            key={toast.id}
+            className="pointer-events-auto flex items-center gap-3 rounded-[10px] px-4 py-3 text-sm font-medium shadow-[0px_4px_16px_rgba(0,0,0,0.12)] animate-[slideIn_0.2s_ease-out]"
+            style={{
+              background: toast.type === 'success' ? '#f0fdf4' : toast.type === 'error' ? '#fff1f2' : '#f9f9f9',
+              border: `0.5px solid ${toast.type === 'success' ? '#bbf7d0' : toast.type === 'error' ? '#fecdd3' : '#e6e6e6'}`,
+              color: toast.type === 'success' ? '#15803d' : toast.type === 'error' ? '#be123c' : '#303030',
+              minWidth: 260
+            }}
+          >
+            {toast.type === 'success' && (
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" className="flex-shrink-0">
+                <circle cx="8" cy="8" r="7" stroke="currentColor" strokeWidth="1.5"/>
+                <path d="M5 8l2 2 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+            )}
+            {toast.type === 'error' && (
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" className="flex-shrink-0">
+                <circle cx="8" cy="8" r="7" stroke="currentColor" strokeWidth="1.5"/>
+                <path d="M8 5v3.5M8 11h.01" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+              </svg>
+            )}
+            {toast.type === 'info' && (
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" className="flex-shrink-0">
+                <circle cx="8" cy="8" r="7" stroke="currentColor" strokeWidth="1.5"/>
+                <path d="M8 7v4M8 5h.01" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+              </svg>
+            )}
+            <span>{toast.message}</span>
+          </div>
+        ))}
       </div>
     </div>
   );
@@ -1071,44 +1228,36 @@ export default function Home() {
 
 function statusBadge(status: DocumentRecord['status']) {
   switch (status) {
-    case 'ready':
-      return 'bg-emerald-100 text-emerald-700';
-    case 'processing':
-      return 'bg-amber-100 text-amber-700';
-    case 'error':
-      return 'bg-rose-100 text-rose-700';
-    default:
-      return 'bg-slate-100 text-slate-600';
+    case 'ready': return 'bg-emerald-50 text-emerald-600';
+    case 'processing': return 'bg-amber-50 text-amber-600';
+    case 'error': return 'bg-rose-50 text-rose-600';
+    default: return 'bg-[#f0edea] text-[#565656]';
   }
 }
 
 function statusLabel(status: DocumentRecord['status']) {
   switch (status) {
-    case 'ready':
-      return 'Pronto';
-    case 'processing':
-      return 'Processando';
-    case 'error':
-      return 'Erro';
-    default:
-      return 'Pendente';
+    case 'ready': return 'Pronto';
+    case 'processing': return 'Processando';
+    case 'error': return 'Erro';
+    default: return 'Pendente';
   }
 }
 
 const markdownComponents = {
-  p: (props: ComponentPropsWithoutRef<'p'>) => <p className="my-2 leading-relaxed whitespace-pre-wrap" {...props} />,
+  p: (props: ComponentPropsWithoutRef<'p'>) => <p className="my-2 leading-[26px] text-base font-medium text-[#303030] tracking-[0.24px] whitespace-pre-wrap" {...props} />,
   ul: (props: ComponentPropsWithoutRef<'ul'>) => <ul className="my-2 list-disc pl-6 space-y-1" {...props} />,
   ol: (props: ComponentPropsWithoutRef<'ol'>) => <ol className="my-2 list-decimal pl-6 space-y-1" {...props} />,
-  li: (props: ComponentPropsWithoutRef<'li'>) => <li className="mb-1" {...props} />,
-  strong: (props: ComponentPropsWithoutRef<'strong'>) => <strong className="font-semibold" {...props} />,
-  h1: (props: ComponentPropsWithoutRef<'h1'>) => <h1 className="mt-4 mb-2 text-lg font-semibold" {...props} />,
-  h2: (props: ComponentPropsWithoutRef<'h2'>) => <h2 className="mt-4 mb-2 text-base font-semibold" {...props} />,
-  h3: (props: ComponentPropsWithoutRef<'h3'>) => <h3 className="mt-4 mb-2 text-sm font-semibold" {...props} />,
+  li: (props: ComponentPropsWithoutRef<'li'>) => <li className="mb-1 text-base leading-[26px] text-[#303030] tracking-[0.24px]" {...props} />,
+  strong: (props: ComponentPropsWithoutRef<'strong'>) => <strong className="font-bold text-[#303030]" {...props} />,
+  h1: (props: ComponentPropsWithoutRef<'h1'>) => <h1 className="mt-4 mb-2 text-xl font-bold text-[#303030] leading-[26px]" {...props} />,
+  h2: (props: ComponentPropsWithoutRef<'h2'>) => <h2 className="mt-4 mb-2 text-lg font-bold text-[#303030] leading-[26px]" {...props} />,
+  h3: (props: ComponentPropsWithoutRef<'h3'>) => <h3 className="mt-3 mb-1.5 text-base font-bold text-[#303030]" {...props} />,
   code: (props: ComponentPropsWithoutRef<'code'>) => (
-    <code className="bg-gray-200 px-1.5 py-0.5 rounded text-xs font-mono" {...props} />
+    <code className="bg-[#f0edea] px-1.5 py-0.5 rounded text-xs font-mono text-[#303030]" {...props} />
   ),
   pre: (props: ComponentPropsWithoutRef<'pre'>) => (
-    <pre className="bg-gray-200 p-3 rounded-lg overflow-x-auto my-2 text-xs" {...props} />
+    <pre className="bg-[#f0edea] p-3 rounded-[8px] overflow-x-auto my-2 text-xs" {...props} />
   )
 };
 

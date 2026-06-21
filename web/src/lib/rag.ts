@@ -209,6 +209,15 @@ export async function runRagChat(
   const feedbackContext = await fetchFeedbackContext(chat.notebook_id, userMessage, { limit: 3 });
   const feedbackSection = buildFeedbackSection(feedbackContext);
 
+  // Fetch conversation history (current user message was already inserted by the API route)
+  const { data: allMessages } = await supabase
+    .from('chat_messages')
+    .select('role, content')
+    .eq('chat_id', chatId)
+    .order('created_at', { ascending: true })
+    .limit(21);
+  const historyMessages = ((allMessages ?? []) as { role: string; content: string }[]).slice(0, -1).slice(-20);
+
   progress('Gerando resposta...');
   const assistantResponseRaw = await callModelStream(
     [
@@ -216,6 +225,7 @@ export async function runRagChat(
         role: 'system',
         content: SYSTEM_PROMPT_MAIN
       },
+      ...historyMessages.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content })),
       {
         role: 'user',
         content: [
@@ -431,10 +441,20 @@ export async function runAgenticRagChat(
   const feedbackContext = await fetchFeedbackContext(chat.notebook_id, userMessage, { limit: 3 });
   const feedbackSection = buildFeedbackSection(feedbackContext);
 
+  // Fetch conversation history (current user message was already inserted by the API route)
+  const { data: allMessagesAgentic } = await supabase
+    .from('chat_messages')
+    .select('role, content')
+    .eq('chat_id', chatId)
+    .order('created_at', { ascending: true })
+    .limit(21);
+  const historyMessagesAgentic = ((allMessagesAgentic ?? []) as { role: string; content: string }[]).slice(0, -1).slice(-20);
+
   progress('Gerando resposta...');
   const assistantResponseRawAgentic = await callModelStream(
     [
       { role: 'system', content: SYSTEM_PROMPT_MAIN },
+      ...historyMessagesAgentic.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content })),
       {
         role: 'user',
         content: [
