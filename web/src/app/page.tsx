@@ -66,6 +66,7 @@ interface ChatMessageRecord {
   citations?: { label: string; document_id: string; similarity: number }[];
   pending?: boolean;
   metadata?: Record<string, unknown> | null;
+  progressSteps?: string[];
 }
 
 type FeedbackRating = 'useful' | 'incomplete' | 'incorrect';
@@ -96,6 +97,7 @@ export default function Home() {
   const [showDocumentsPanel, setShowDocumentsPanel] = useState(true);
   const [expandedSummaries, setExpandedSummaries] = useState<Record<string, boolean>>({});
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, FeedbackDraft>>({});
+  const [ragMode, setRagMode] = useState<'passive' | 'agentic'>('passive');
   const emptyDraft: FeedbackDraft = { rating: null, notes: '', revisedAnswer: '', status: 'idle' };
 
   const loadDocuments = useCallback(async () => {
@@ -383,9 +385,10 @@ export default function Home() {
       {
         id: assistantTempId,
         role: 'assistant',
-        content: 'Gerando resposta...',
+        content: '',
         created_at: new Date().toISOString(),
-        pending: true
+        pending: true,
+        progressSteps: []
       }
     ]);
     setChatInput('');
@@ -393,12 +396,53 @@ export default function Home() {
       const response = await fetch(`/api/chats/${selectedChatId}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: messageContent })
+        body: JSON.stringify({ content: messageContent, mode: ragMode })
       });
-      if (!response.ok) {
-        const payload = await response.json();
-        throw new Error(payload.error ?? 'Erro ao enviar mensagem');
+
+      if (!response.body) throw new Error('Resposta sem stream');
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          try {
+            const event = JSON.parse(line.slice(6)) as { type: string; step?: string; message?: string };
+            if (event.type === 'progress' && event.step) {
+              setMessages((previous) =>
+                previous.map((m) =>
+                  m.id === assistantTempId
+                    ? { ...m, progressSteps: [...(m.progressSteps ?? []), event.step!] }
+                    : m
+                )
+              );
+            } else if (event.type === 'token' && event.content) {
+              setMessages((previous) =>
+                previous.map((m) =>
+                  m.id === assistantTempId
+                    ? { ...m, content: m.content + event.content }
+                    : m
+                )
+              );
+            } else if (event.type === 'error') {
+              throw new Error(event.message ?? 'Erro no servidor');
+            }
+          } catch (parseError) {
+            if (parseError instanceof SyntaxError) continue;
+            throw parseError;
+          }
+        }
       }
+
       await loadMessages(selectedChatId);
       await loadChats();
     } catch (error) {
@@ -695,7 +739,6 @@ export default function Home() {
                     </div>
                   ) : (
                     messages.map((message) => {
-                      const autoReview = resolveAutoReview(message.metadata ?? null);
                       const coverage = resolveCoverage(message.metadata ?? null);
                       const draft = getFeedbackDraft(message.id);
                       return (
@@ -715,9 +758,46 @@ export default function Home() {
                               }`}
                             >
                               {message.pending && message.role === 'assistant' ? (
-                                <div className="flex items-center gap-2 text-gray-500">
-                                  <span className="inline-flex h-2 w-2 animate-ping rounded-full bg-gray-400"></span>
-                                  <span className="text-sm">Pensando...</span>
+                                <div className="min-w-[220px]">
+                                  {/* Passos de progresso — visíveis enquanto sem texto */}
+                                  {message.content.length === 0 && (
+                                    <div className="space-y-1.5 mb-2">
+                                      {(message.progressSteps ?? []).length === 0 ? (
+                                        <div className="flex items-center gap-2 text-gray-500">
+                                          <span className="inline-flex h-2 w-2 animate-ping rounded-full bg-gray-400" />
+                                          <span className="text-sm">Iniciando...</span>
+                                        </div>
+                                      ) : (
+                                        (message.progressSteps ?? []).map((step, i) => {
+                                          const isLast = i === (message.progressSteps ?? []).length - 1;
+                                          return (
+                                            <div key={i} className="flex items-center gap-2">
+                                              {isLast ? (
+                                                <span className="inline-flex h-3 w-3 flex-shrink-0 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin" />
+                                              ) : (
+                                                <svg className="h-3 w-3 flex-shrink-0 text-green-500" viewBox="0 0 12 12" fill="none">
+                                                  <circle cx="6" cy="6" r="6" fill="currentColor" opacity="0.15" />
+                                                  <path d="M3.5 6l2 2 3-3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                                                </svg>
+                                              )}
+                                              <span className={`text-xs ${isLast ? 'text-gray-700 font-medium' : 'text-gray-400'}`}>
+                                                {step}
+                                              </span>
+                                            </div>
+                                          );
+                                        })
+                                      )}
+                                    </div>
+                                  )}
+                                  {/* Texto streaming — aparece quando o primeiro token chega */}
+                                  {message.content.length > 0 && (
+                                    <div className="text-sm leading-relaxed">
+                                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+                                        {formatMessageContent(message.content)}
+                                      </ReactMarkdown>
+                                      <span className="inline-block w-0.5 h-4 bg-indigo-500 animate-pulse ml-0.5 align-text-bottom" />
+                                    </div>
+                                  )}
                                 </div>
                               ) : (
                                 <div className={`text-sm leading-relaxed ${message.pending ? 'opacity-70' : ''}`}>
@@ -736,47 +816,6 @@ export default function Home() {
                                       </span>
                                     ))}
                                   </div>
-                                </div>
-                              )}
-                              {autoReview && !message.pending && (
-                                <div className="mt-3 rounded-2xl border border-amber-200 bg-white/80 p-3 text-xs text-gray-700">
-                                  <div className="flex items-center justify-between font-semibold uppercase tracking-wide text-[11px]">
-                                    <span>Revisão automática</span>
-                                    <span className={autoReview.verdict === 'ok' ? 'text-emerald-600' : 'text-amber-700'}>
-                                      {autoReview.verdict === 'ok' ? 'Sem alertas' : 'Rever pontos'}
-                                    </span>
-                                  </div>
-                                  {autoReview.summary && <p className="mt-2 text-gray-700">{autoReview.summary}</p>}
-                                  {autoReview.missingInformation.length > 0 && (
-                                    <div className="mt-2">
-                                      <p className="font-medium text-gray-800">Lacunas:</p>
-                                      <ul className="mt-1 list-disc pl-5 space-y-0.5">
-                                        {autoReview.missingInformation.map((item) => (
-                                          <li key={item}>{item}</li>
-                                        ))}
-                                      </ul>
-                                    </div>
-                                  )}
-                                  {autoReview.requiredCitations.length > 0 && (
-                                    <div className="mt-2">
-                                      <p className="font-medium text-gray-800">Citações obrigatórias:</p>
-                                      <ul className="mt-1 list-disc pl-5 space-y-0.5">
-                                        {autoReview.requiredCitations.map((item) => (
-                                          <li key={item}>{item}</li>
-                                        ))}
-                                      </ul>
-                                    </div>
-                                  )}
-                                  {autoReview.numericAlerts.length > 0 && (
-                                    <div className="mt-2">
-                                      <p className="font-medium text-gray-800">Números para conferir:</p>
-                                      <ul className="mt-1 list-disc pl-5 space-y-0.5">
-                                        {autoReview.numericAlerts.map((item) => (
-                                          <li key={item}>{item}</li>
-                                        ))}
-                                      </ul>
-                                    </div>
-                                  )}
                                 </div>
                               )}
                               {coverage && !message.pending && (
@@ -853,6 +892,38 @@ export default function Home() {
 
               {/* Input de mensagem */}
               <div className="flex-shrink-0 border-t border-gray-200 bg-white p-4">
+                {/* Toggle RAG mode */}
+                <div className="max-w-3xl mx-auto flex items-center gap-3 mb-3">
+                  <span className="text-xs text-gray-400 font-medium">Modo de busca:</span>
+                  <div className="flex rounded-lg border border-gray-200 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setRagMode('passive')}
+                      className={`px-3 py-1 text-xs font-medium transition-colors ${
+                        ragMode === 'passive'
+                          ? 'bg-gray-900 text-white'
+                          : 'bg-white text-gray-500 hover:bg-gray-50'
+                      }`}
+                    >
+                      RAG Passivo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRagMode('agentic')}
+                      className={`px-3 py-1 text-xs font-medium transition-colors ${
+                        ragMode === 'agentic'
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-white text-gray-500 hover:bg-gray-50'
+                      }`}
+                    >
+                      RAG Agêntico
+                    </button>
+                  </div>
+                  {ragMode === 'agentic' && (
+                    <span className="text-xs text-indigo-500">investiga em múltiplos turnos · mais lento</span>
+                  )}
+                </div>
+
                 <form 
                   className="max-w-3xl mx-auto flex gap-3" 
                   onSubmit={handleSendMessage}
@@ -868,9 +939,11 @@ export default function Home() {
               <button
                 type="submit"
                     disabled={!selectedChatId || sendingMessage || !chatInput.trim()}
-                    className="rounded-lg bg-gray-900 px-6 py-2.5 text-sm font-medium text-white hover:bg-gray-800 disabled:cursor-not-allowed disabled:opacity-50 transition-colors"
+                    className={`rounded-lg px-6 py-2.5 text-sm font-medium text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      ragMode === 'agentic' ? 'bg-indigo-600 hover:bg-indigo-500' : 'bg-gray-900 hover:bg-gray-800'
+                    }`}
               >
-                {sendingMessage ? 'Enviando...' : 'Enviar'}
+                {sendingMessage ? (ragMode === 'agentic' ? 'Investigando...' : 'Enviando...') : 'Enviar'}
               </button>
             </form>
           </div>

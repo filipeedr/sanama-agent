@@ -59,15 +59,20 @@ export async function recordTurnTelemetry(params: {
   autoReview: unknown;
   feedbackContext: unknown;
   promptVersion: string;
+  queryExpansion?: { rewritten: string; variants: string[]; breadth: 'narrow' | 'broad' };
 }) {
   const supabase = getServiceSupabase();
+  const coverageWithExpansion = params.queryExpansion
+    ? { ...(params.coverage as object), queryExpansion: params.queryExpansion }
+    : params.coverage;
+
   const { error } = await supabase.from('rag_turn_telemetry').insert({
     chat_id: params.chatId,
     notebook_id: params.notebookId,
     user_message: params.userMessage,
     answer_preview: params.answerPreview,
     retrieved_chunks: params.retrievedChunks ?? null,
-    coverage: params.coverage ?? null,
+    coverage: coverageWithExpansion ?? null,
     auto_review: params.autoReview ?? null,
     feedback_context: params.feedbackContext ?? null,
     prompt_version: params.promptVersion

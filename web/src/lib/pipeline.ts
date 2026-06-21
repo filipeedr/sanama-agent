@@ -11,6 +11,7 @@ import { getServiceSupabase } from './supabase';
 import { downloadDocumentBinary } from './storage';
 import { generateSummaryFromText } from './llm';
 import { buildSemanticAttributes } from './semantic-index';
+import { getServerEnv } from './env';
 
 interface ExtractionResult {
   text: string;
@@ -73,7 +74,7 @@ export async function processDocument(documentId: string, providedBinary?: Buffe
     let extraction: ExtractionResult | null = hasExtractedText(initialExtraction) ? initialExtraction : null;
 
     if (!extraction) {
-      extraction = await withStage(document.id, 'ocr', async () => runTesseract(binary, mimeType));
+      extraction = await withStage(document.id, 'ocr', async () => runGptVisionOcr(binary, mimeType));
     } else {
       await recordStage(document.id, 'ocr', 'completed', { skipped: true });
     }
@@ -115,7 +116,7 @@ export async function processDocument(documentId: string, providedBinary?: Buffe
           token_count: chunk.tokenCount,
           embedding: embeddings[index],
           page_number: null,
-          section: null,
+          section: chunk.section,
           metadata: { source: 'pipeline', semantic: chunkAttributes[index] }
         }))
       );
@@ -275,6 +276,102 @@ async function extractTextWithPdfJs(
 
 function hasExtractedText(result: ExtractionResult | null | undefined): result is ExtractionResult {
   return Boolean(result && result.text && result.text.trim().length > 0);
+}
+
+/**
+ * OCR via GPT-4o Vision — usado em PDFs escaneados (sem texto selecionável).
+ * Vantagens sobre Tesseract: preserva numeração de cláusulas (ex: "24.4." não vira "244."),
+ * entende layout jurídico e tabelas, qualidade muito superior para documentos BR escaneados.
+ *
+ * Fallback: se Vision falhar (API indisponível, limite de rate, etc.), cai no Tesseract.
+ */
+async function runGptVisionOcr(binary: Buffer, mimeType: string): Promise<ExtractionResult> {
+  const env = getServerEnv();
+  const apiKey = env.OPENAI_API_KEY;
+  if (!apiKey) {
+    console.warn('[pipeline:vision] OPENAI_API_KEY não configurada — usando Tesseract como fallback.');
+    return runTesseract(binary, mimeType);
+  }
+
+  try {
+    const { sources, numPages } = await prepareOcrSources(binary, mimeType);
+    if (!sources.length) {
+      throw new Error('Nenhuma página disponível para OCR com Vision.');
+    }
+
+    const model = env.OPENAI_MODEL_VISION;
+    const pageTexts: string[] = [];
+
+    console.log(`[pipeline:vision] Iniciando OCR com ${model} em ${numPages} página(s)...`);
+
+    for (const source of sources) {
+      const base64 = source.buffer.toString('base64');
+
+      const response = await fetch(`${env.OPENAI_BASE_URL}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Você é um especialista em transcrição de documentos jurídicos escaneados. ' +
+                'Sua tarefa é transcrever o texto com máxima fidelidade, preservando a estrutura exata do documento. ' +
+                'REGRAS CRÍTICAS:\n' +
+                '1. Preserve EXATAMENTE os números de cláusulas e subcláusulas: se o documento mostra "24.4.", escreva "24.4." — nunca "244." ou "24 4".\n' +
+                '2. Mantenha alíneas (a), b), c)...) e subitens exatamente como aparecem.\n' +
+                '3. Preserve formatação de tabelas com espaços ou pipes.\n' +
+                '4. Ignore ruídos de scanner (manchas, marcas d\'água, carimbos notariais) — transcreva apenas o texto jurídico.\n' +
+                '5. Retorne APENAS o texto transcrito, sem comentários, introduções ou explicações.'
+            },
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'image_url',
+                  image_url: {
+                    url: `data:image/png;base64,${base64}`,
+                    detail: 'high'
+                  }
+                },
+                {
+                  type: 'text',
+                  text: `Transcreva o texto desta página (página ${source.page} do documento).`
+                }
+              ]
+            }
+          ],
+          max_tokens: 4096,
+          temperature: 0
+        })
+      });
+
+      if (!response.ok) {
+        const errBody = await response.text().catch(() => '');
+        throw new Error(`GPT-4o Vision API error ${response.status}: ${errBody.slice(0, 200)}`);
+      }
+
+      const data = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const pageText = data.choices?.[0]?.message?.content?.trim() ?? '';
+
+      if (pageText) {
+        pageTexts.push(`\n\n[Page ${source.page}]\n${pageText}`);
+      }
+    }
+
+    const fullText = pageTexts.join('').trim();
+    console.log(`[pipeline:vision] OCR concluído: ${fullText.length} caracteres em ${numPages} página(s).`);
+    return { text: fullText, numPages };
+  } catch (error) {
+    console.warn('[pipeline:vision] GPT-4o Vision falhou — usando Tesseract como fallback.', error);
+    return runTesseract(binary, mimeType);
+  }
 }
 
 async function runTesseract(binary: Buffer, mimeType: string): Promise<ExtractionResult> {
