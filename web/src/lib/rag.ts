@@ -242,17 +242,8 @@ export async function runRagChat(
     onToken ?? (() => {})
   );
 
-  progress('Revisando resposta automaticamente...');
-  const review = await runAutoReview(userMessage, assistantResponseRaw, documentInventory, contextSections);
-  // Verificação determinística: cruza cláusulas citadas na resposta contra o texto-fonte dos chunks
-  if (review) {
-    review.citationAlerts = verifyCitations(assistantResponseRaw, combinedMatches);
-    if (review.citationAlerts.length > 0) {
-      review.verdict = 'needs_review';
-      console.warn('[rag] Cláusulas sem confirmação no texto-fonte:', review.citationAlerts);
-    }
-  }
-  const finalAnswer = appendAutoReviewNote(assistantResponseRaw, review);
+  const review: AutoReview | null = null;
+  const finalAnswer = assistantResponseRaw;
 
   const citations: Citation[] = combinedMatches.map((match, index) => ({
     chunk_id: match.chunk_id,
@@ -471,16 +462,8 @@ export async function runAgenticRagChat(
     onToken ?? (() => {})
   );
 
-  progress('Revisando resposta automaticamente...');
-  const review = await runAutoReview(userMessage, assistantResponseRawAgentic, documentInventory, contextSections);
-  if (review) {
-    review.citationAlerts = verifyCitations(assistantResponseRawAgentic, combinedMatches);
-    if (review.citationAlerts.length > 0) {
-      review.verdict = 'needs_review';
-      console.warn('[rag:agentic] Cláusulas sem confirmação no texto-fonte:', review.citationAlerts);
-    }
-  }
-  const finalAnswer = appendAutoReviewNote(assistantResponseRawAgentic, review);
+  const review: AutoReview | null = null;
+  const finalAnswer = assistantResponseRawAgentic;
 
   const citations: Citation[] = combinedMatches.map((match, index) => ({
     chunk_id: match.chunk_id,

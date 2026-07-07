@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.82",
+    "@supabase/ssr": "^0.12.0",
     "@supabase/supabase-js": "^2.81.1",
     "@thednp/dommatrix": "^2.0.12",
     "mime-types": "^3.0.1",

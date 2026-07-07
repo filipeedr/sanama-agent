@@ -131,58 +131,85 @@ export interface ProcessingJobRow {
   updated_at: string;
 }
 
-export interface Database {
+export interface ProfileRow {
+  id: string;
+  role: 'admin' | 'user';
+  first_name: string | null;
+  last_name: string | null;
+  created_at: string;
+}
+
+export type Database = {
   public: {
+    Views: Record<string, never>;
+    Enums: Record<string, never>;
+    CompositeTypes: Record<string, never>;
     Tables: {
+      profiles: {
+        Row: ProfileRow;
+        Insert: Pick<ProfileRow, 'id'> & Partial<ProfileRow>;
+        Update: Partial<ProfileRow>;
+        Relationships: [];
+      };
       documents: {
         Row: DocumentsRow;
         Insert: Partial<DocumentsRow> & Pick<DocumentsRow, 'original_filename' | 'storage_path'>;
         Update: Partial<DocumentsRow>;
+        Relationships: [];
       };
       document_chunks: {
         Row: DocumentChunksRow;
         Insert: Omit<DocumentChunksRow, 'id' | 'created_at'> & { id?: number };
         Update: Partial<DocumentChunksRow>;
+        Relationships: [];
       };
       notebooks: {
         Row: NotebookRow;
         Insert: Pick<NotebookRow, 'name'> & Partial<NotebookRow>;
         Update: Partial<NotebookRow>;
+        Relationships: [];
       };
       notebook_documents: {
         Row: NotebookDocumentRow;
         Insert: NotebookDocumentRow;
         Update: Partial<NotebookDocumentRow>;
+        Relationships: [];
       };
       chats: {
         Row: ChatRow;
         Insert: Partial<ChatRow>;
         Update: Partial<ChatRow>;
+        Relationships: [];
       };
       chat_messages: {
         Row: ChatMessageRow;
         Insert: Pick<ChatMessageRow, 'chat_id' | 'role' | 'content'> & Partial<ChatMessageRow>;
         Update: Partial<ChatMessageRow>;
+        Relationships: [];
       };
       chat_feedback: {
         Row: ChatFeedbackRow;
         Insert: Omit<ChatFeedbackRow, 'id' | 'created_at'> & { id?: string };
         Update: Partial<ChatFeedbackRow>;
+        Relationships: [];
       };
       processing_jobs: {
         Row: ProcessingJobRow;
         Insert: Pick<ProcessingJobRow, 'document_id' | 'stage' | 'status'> & Partial<ProcessingJobRow>;
         Update: Partial<ProcessingJobRow>;
+        Relationships: [];
       };
       chunk_question_signals: {
         Row: ChunkQuestionSignalRow;
         Insert: Omit<ChunkQuestionSignalRow, 'id' | 'created_at'> & { id?: string };
         Update: Partial<ChunkQuestionSignalRow>;
+        Relationships: [];
       };
       rag_turn_telemetry: {
         Row: RagTurnTelemetryRow;
         Insert: Omit<RagTurnTelemetryRow, 'id' | 'created_at'> & { id?: string };
         Update: Partial<RagTurnTelemetryRow>;
+        Relationships: [];
       };
     };
     Functions: {

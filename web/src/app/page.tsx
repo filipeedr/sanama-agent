@@ -2,7 +2,9 @@
 
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { type ComponentPropsWithoutRef, type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { type ComponentPropsWithoutRef, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { createClient } from '@/lib/supabase-browser';
 
 type IdleDeadline = {
   didTimeout: boolean;
@@ -85,6 +87,179 @@ interface Toast {
 }
 
 export default function Home() {
+  const router = useRouter();
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [userRole, setUserRole] = useState<'admin' | 'user' | null>(null);
+
+  useEffect(() => {
+    const supabase = createClient();
+    supabase.auth.getUser().then(async ({ data }) => {
+      setUserEmail(data.user?.email ?? null);
+      if (data.user) {
+        const { data: profile, error } = await supabase
+          .from('profiles')
+          .select('role')
+          .eq('id', data.user.id)
+          .single() as unknown as { data: { role: string } | null; error: { message: string } | null };
+        if (error) console.warn('[profiles] erro ao carregar role:', error.message, '| user_id:', data.user.id);
+        setUserRole((profile?.role as 'admin' | 'user') ?? 'user');
+      }
+    });
+  }, []);
+
+  const handleSignOut = async () => {
+    const supabase = createClient();
+    await supabase.auth.signOut();
+    router.push('/login');
+  };
+
+  const openUserMenu = (section: 'account' | 'users' = 'account') => {
+    setUserMenuSection(section);
+    setShowUserMenu(true);
+    if (section === 'users') loadModalUsers();
+  };
+
+  const loadModalUsers = async () => {
+    setModalUsersLoading(true);
+    const res = await fetch('/api/admin/users');
+    const payload = await res.json();
+    if (res.ok) setModalUsers(payload.data ?? []);
+    setModalUsersLoading(false);
+  };
+
+  const handleModalSectionChange = (section: 'account' | 'users') => {
+    setUserMenuSection(section);
+    if (section === 'users' && modalUsers.length === 0) loadModalUsers();
+  };
+
+  const handleModalToggleRole = async (userId: string, currentRole: 'admin' | 'user') => {
+    setModalUsersUpdatingId(userId);
+    setOpenDropdownId(null);
+    const newRole = currentRole === 'admin' ? 'user' : 'admin';
+    const res = await fetch('/api/admin/users', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, role: newRole })
+    });
+    if (res.ok) {
+      setModalUsers((prev) => prev.map((u) => u.id === userId ? { ...u, role: newRole } : u));
+    } else {
+      const payload = await res.json();
+      addToast(payload.error ?? 'Erro ao atualizar', 'error');
+    }
+    setModalUsersUpdatingId(null);
+  };
+
+  const handleModalDeleteUser = async (userId: string) => {
+    setDeletingUserId(userId);
+    setOpenDropdownId(null);
+    setConfirmDeleteId(null);
+    const res = await fetch('/api/admin/users', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId })
+    });
+    if (res.ok) {
+      setModalUsers((prev) => prev.filter((u) => u.id !== userId));
+      addToast('Usuário excluído', 'success');
+    } else {
+      const payload = await res.json();
+      addToast(payload.error ?? 'Erro ao excluir', 'error');
+    }
+    setDeletingUserId(null);
+  };
+
+  const handleModalCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingUser(true);
+    const res = await fetch('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: newUser.email, firstName: newUser.firstName, lastName: newUser.lastName, role: newUser.role })
+    });
+    const payload = await res.json();
+    if (res.ok) {
+      setModalUsers((prev) => [...prev, payload.data]);
+      setNewUser({ email: '', firstName: '', lastName: '', role: 'user' });
+      setShowCreateUser(false);
+      if (payload.data?.generated_password) {
+        setGeneratedPassword({ email: payload.data.email, password: payload.data.generated_password });
+      } else {
+        addToast('Usuário cadastrado', 'success');
+      }
+    } else {
+      addToast(payload.error ?? 'Erro ao cadastrar', 'error');
+    }
+    setCreatingUser(false);
+  };
+
+  const exportUsersCSV = () => {
+    const rows = [
+      ['Nome', 'Sobrenome', 'Email', 'Perfil', 'Cadastrado em'],
+      ...modalUsers.map((u) => [
+        u.first_name,
+        u.last_name,
+        u.email,
+        u.role === 'admin' ? 'Admin' : 'Usuário',
+        new Date(u.created_at).toLocaleDateString('pt-BR')
+      ])
+    ];
+    const csv = rows.map((r) => r.map((v) => `"${v}"`).join(',')).join('\n');
+    const blob = new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `usuarios-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleStartEdit = (u: { id: string; first_name: string; last_name: string; email: string }) => {
+    setEditingUserId(u.id);
+    setEditForm({ firstName: u.first_name, lastName: u.last_name, email: u.email });
+    setOpenDropdownId(null);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingUserId) return;
+    setSavingEdit(true);
+    const res = await fetch('/api/admin/users', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: editingUserId, firstName: editForm.firstName, lastName: editForm.lastName, email: editForm.email })
+    });
+    const payload = await res.json();
+    if (res.ok) {
+      setModalUsers((prev) => prev.map((u) => u.id === editingUserId
+        ? { ...u, first_name: editForm.firstName, last_name: editForm.lastName, email: editForm.email }
+        : u
+      ));
+      setEditingUserId(null);
+      addToast('Usuário atualizado', 'success');
+    } else {
+      addToast(payload.error ?? 'Erro ao atualizar', 'error');
+    }
+    setSavingEdit(false);
+  };
+
+  const handleSendReset = async (userId: string) => {
+    setSendingResetId(userId);
+    setOpenDropdownId(null);
+    const res = await fetch('/api/admin/users', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId, action: 'reset_password' })
+    });
+    const payload = await res.json();
+    if (res.ok) {
+      addToast('E-mail de reset enviado com sucesso', 'success');
+    } else {
+      addToast(payload.error ?? 'Erro ao enviar reset', 'error');
+    }
+    setSendingResetId(null);
+  };
+
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [notebooks, setNotebooks] = useState<NotebookRecord[]>([]);
   const [chats, setChats] = useState<ChatRecord[]>([]);
@@ -105,6 +280,25 @@ export default function Home() {
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, FeedbackDraft>>({});
   const [ragMode, setRagMode] = useState<'passive' | 'agentic'>('passive');
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [showUserMenu, setShowUserMenu] = useState(false);
+  const [userMenuSection, setUserMenuSection] = useState<'account' | 'users'>('account');
+  const [modalUsers, setModalUsers] = useState<{ id: string; email: string; first_name: string; last_name: string; role: 'admin' | 'user'; created_at: string }[]>([]);
+  const [modalUsersLoading, setModalUsersLoading] = useState(false);
+  const [modalUsersUpdatingId, setModalUsersUpdatingId] = useState<string | null>(null);
+  const [userSearch, setUserSearch] = useState('');
+  const [openDropdownId, setOpenDropdownId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+  const [showCreateUser, setShowCreateUser] = useState(false);
+  const [newUser, setNewUser] = useState({ email: '', firstName: '', lastName: '', role: 'user' as 'admin' | 'user' });
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [generatedPassword, setGeneratedPassword] = useState<{ email: string; password: string } | null>(null);
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState({ firstName: '', lastName: '', email: '' });
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [sendingResetId, setSendingResetId] = useState<string | null>(null);
+  const messagesBottomRef = useRef<HTMLDivElement>(null);
   const emptyDraft: FeedbackDraft = { rating: null, notes: '', revisedAnswer: '', status: 'idle' };
 
   const addToast = useCallback((message: string, type: Toast['type'] = 'info') => {
@@ -138,10 +332,13 @@ export default function Home() {
   }, [addToast]);
 
   const loadMessages = useCallback(async (chatId: string) => {
+    setLoadingMessages(true);
     const response = await fetch(`/api/chats/${chatId}/messages`, { cache: 'no-store' });
-    if (!response.ok) { addToast('Erro ao carregar mensagens', 'error'); return; }
+    if (!response.ok) { addToast('Erro ao carregar mensagens', 'error'); setLoadingMessages(false); return; }
     const payload = await response.json();
     setMessages((payload.data ?? []).map((message: ChatMessageRecord) => ({ ...message, pending: false })));
+    setLoadingMessages(false);
+    requestAnimationFrame(() => messagesBottomRef.current?.scrollIntoView({ behavior: 'instant' }));
   }, [addToast]);
 
   useEffect(() => { loadDocuments(); loadNotebooks(); loadChats(); }, [loadDocuments, loadNotebooks, loadChats]);
@@ -369,15 +566,33 @@ export default function Home() {
       >
         {/* User navbar */}
         <div className="flex items-center gap-3 p-5">
-          <div className="flex flex-1 items-center gap-2 p-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => openUserMenu('account')}
+            className="flex flex-1 items-center gap-2 p-2 min-w-0 rounded-[8px] hover:bg-[#f0edea] transition-colors text-left"
+          >
             <div
               className="flex items-center justify-center w-7 h-7 flex-shrink-0"
               style={{ background: 'rgba(100,140,61,0.24)', borderRadius: 14 }}
             >
-              <span className="text-xs font-medium text-[#303030] tracking-wide">SA</span>
+              <span className="text-xs font-medium text-[#303030] tracking-wide">
+                {userEmail ? userEmail[0].toUpperCase() : 'S'}
+              </span>
             </div>
-            <span className="text-sm font-medium text-[#565656] truncate tracking-wide">Sanama</span>
-          </div>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-sm font-medium text-[#565656] truncate tracking-wide" title={userEmail ?? ''}>
+                {userEmail ? userEmail.split('@')[0] : 'Sanama'}
+              </span>
+              {userRole === 'admin' && (
+                <span
+                  className="flex-shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider"
+                  style={{ background: 'rgba(0,92,131,0.12)', color: '#005c83' }}
+                >
+                  Admin
+                </span>
+              )}
+            </div>
+          </button>
           <div className="flex items-center gap-1.5 flex-shrink-0">
             <button type="button" title="Buscar" className="p-0.5 rounded hover:bg-[#f0edea]">
               <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
@@ -589,6 +804,7 @@ export default function Home() {
           </div>
           <button
             type="button"
+            onClick={handleSignOut}
             className="flex items-center gap-1 py-1 pl-2 pr-1.5 rounded-[8px] text-sm font-medium text-[#c45f5f] hover:bg-rose-50 transition-colors"
           >
             Sair
@@ -598,6 +814,602 @@ export default function Home() {
           </button>
         </div>
       </aside>
+
+      {/* ── MODAL: Menu do usuário ──────────────────────── */}
+      {showUserMenu && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center"
+          style={{ background: 'rgba(48,48,48,0.4)', backdropFilter: 'blur(4px)' }}
+          onClick={() => setShowUserMenu(false)}
+        >
+          <div
+            className="relative flex overflow-hidden"
+            style={{
+              width: 'min(920px, 92vw)',
+              height: 'min(620px, 88vh)',
+              background: 'white',
+              borderRadius: 16,
+              boxShadow: '0px 24px 64px rgba(0,0,0,0.18)',
+              border: '0.5px solid #e6e6e6'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* ── Menu lateral esquerdo */}
+            <div
+              className="flex flex-col w-60 flex-shrink-0 py-5"
+              style={{ background: '#f9f9f9', borderRight: '0.5px solid #e6e6e6' }}
+            >
+              {/* Perfil do usuário */}
+              <div className="px-4 pb-4 mb-2" style={{ borderBottom: '0.5px solid #e6e6e6' }}>
+                <div className="flex items-center gap-3">
+                  <div
+                    className="flex items-center justify-center w-9 h-9 flex-shrink-0 text-sm font-semibold text-[#303030]"
+                    style={{ background: 'rgba(100,140,61,0.24)', borderRadius: 18 }}
+                  >
+                    {userEmail ? userEmail[0].toUpperCase() : 'S'}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-[#303030] truncate tracking-[0.18px]">
+                      {userEmail ? userEmail.split('@')[0] : '—'}
+                    </p>
+                    <p className="text-[11px] text-[#a1a1a1] truncate">{userEmail}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Itens de menu */}
+              <nav className="flex-1 px-2 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleModalSectionChange('account')}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] text-sm transition-colors text-left"
+                  style={{
+                    background: userMenuSection === 'account' ? 'rgba(235,230,226,0.8)' : 'transparent',
+                    color: userMenuSection === 'account' ? '#303030' : '#565656',
+                    fontWeight: userMenuSection === 'account' ? 500 : 400
+                  }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" className="flex-shrink-0">
+                    <circle cx="10" cy="7.5" r="3.333" stroke="currentColor" strokeWidth="1.5"/>
+                    <path d="M3.333 17.5c0-3.682 2.985-6.667 6.667-6.667s6.667 2.985 6.667 6.667" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                  </svg>
+                  Minha conta
+                </button>
+
+                {userRole === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => handleModalSectionChange('users')}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] text-sm transition-colors text-left"
+                    style={{
+                      background: userMenuSection === 'users' ? 'rgba(235,230,226,0.8)' : 'transparent',
+                      color: userMenuSection === 'users' ? '#303030' : '#565656',
+                      fontWeight: userMenuSection === 'users' ? 500 : 400
+                    }}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" className="flex-shrink-0">
+                      <circle cx="7.5" cy="7.5" r="2.917" stroke="currentColor" strokeWidth="1.5"/>
+                      <path d="M1.667 17.5c0-3.222 2.61-5.833 5.833-5.833s5.833 2.61 5.833 5.833" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                      <path d="M13.333 5.833a2.5 2.5 0 110 5M18.333 17.5c0-2.761-2.238-5-5-5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                    </svg>
+                    Gerenciar usuários
+                  </button>
+                )}
+              </nav>
+
+              {/* Sair */}
+              <div className="px-2 pt-2" style={{ borderTop: '0.5px solid #e6e6e6' }}>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-[8px] text-sm font-medium transition-colors text-left"
+                  style={{ color: '#c45f5f' }}
+                  onMouseEnter={(e) => { e.currentTarget.style.background = '#fff1f2'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" className="flex-shrink-0">
+                    <path d="M13.333 13.333L16.667 10m0 0l-3.334-3.333M16.667 10H7.5M10 13.333c0 1.334 0 2-.333 2.5a2.5 2.5 0 01-1 .834C8.167 17 7.5 17 6.167 17H5.833C4.5 17 3.833 17 3.333 16.667a2.5 2.5 0 01-1-.834C2 15.333 2 14.667 2 13.333V6.667c0-1.334 0-2 .333-2.5a2.5 2.5 0 011-.834C3.833 3 4.5 3 5.833 3h.334C7.5 3 8.167 3 8.667 3.333a2.5 2.5 0 011 .834C10 4.667 10 5.333 10 6.667" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                  </svg>
+                  Sair
+                </button>
+              </div>
+            </div>
+
+            {/* ── Painel de conteúdo direito */}
+            <div className="flex-1 flex flex-col overflow-hidden">
+              {/* Header do painel */}
+              <div
+                className="flex items-center justify-between px-6 py-4 flex-shrink-0"
+                style={{ borderBottom: '0.5px solid #e6e6e6' }}
+              >
+                <h2 className="text-base font-semibold text-[#303030] tracking-[0.24px]">
+                  {userMenuSection === 'account' && 'Minha conta'}
+                  {userMenuSection === 'users' && 'Gerenciar usuários'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowUserMenu(false)}
+                  className="p-1 rounded-[6px] text-[#a1a1a1] hover:text-[#565656] hover:bg-[#f0edea] transition-colors"
+                >
+                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                    <path d="M15 5L5 15M5 5l10 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                  </svg>
+                </button>
+              </div>
+
+              {/* Conteúdo */}
+              <div className="flex-1 overflow-y-auto p-6">
+
+                {/* ── Seção: Minha conta */}
+                {userMenuSection === 'account' && (
+                  <div className="space-y-5">
+                    <div
+                      className="flex items-center gap-4 p-4 rounded-[12px]"
+                      style={{ background: '#f9f9f9', border: '0.5px solid #e6e6e6' }}
+                    >
+                      <div
+                        className="flex items-center justify-center w-12 h-12 flex-shrink-0 text-lg font-semibold text-[#303030]"
+                        style={{ background: 'rgba(100,140,61,0.24)', borderRadius: 24 }}
+                      >
+                        {userEmail ? userEmail[0].toUpperCase() : 'S'}
+                      </div>
+                      <div>
+                        <p className="text-base font-semibold text-[#303030] tracking-[0.24px]">
+                          {userEmail ? userEmail.split('@')[0] : '—'}
+                        </p>
+                        <p className="text-sm text-[#a1a1a1] mt-0.5">{userEmail}</p>
+                      </div>
+                      {userRole === 'admin' && (
+                        <span
+                          className="ml-auto flex-shrink-0 rounded-full px-2.5 py-1 text-xs font-semibold uppercase tracking-wider"
+                          style={{ background: 'rgba(0,92,131,0.1)', color: '#005c83' }}
+                        >
+                          Admin
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-1">
+                      <p className="text-[11px] font-semibold text-[#a1a1a1] uppercase tracking-wider">Perfil</p>
+                      <div className="rounded-[8px] border border-[#e6e6e6] divide-y divide-[#f0f0f0]">
+                        <div className="flex items-center justify-between px-4 py-3">
+                          <span className="text-sm text-[#565656]">E-mail</span>
+                          <span className="text-sm font-medium text-[#303030]">{userEmail ?? '—'}</span>
+                        </div>
+                        <div className="flex items-center justify-between px-4 py-3">
+                          <span className="text-sm text-[#565656]">Função</span>
+                          <span className="text-sm font-medium text-[#303030] capitalize">
+                            {userRole === 'admin' ? 'Administrador' : 'Usuário'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* ── Seção: Gerenciar usuários */}
+                {userMenuSection === 'users' && (() => {
+                  const sorted = [...modalUsers].sort((a, b) => {
+                    if (a.role === 'admin' && b.role !== 'admin') return -1;
+                    if (b.role === 'admin' && a.role !== 'admin') return 1;
+                    return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+                  });
+                  const filtered = sorted.filter((u) =>
+                    u.email.toLowerCase().includes(userSearch.toLowerCase())
+                  );
+                  return (
+                    <div className="space-y-3" onClick={() => setOpenDropdownId(null)}>
+                      {/* Toolbar */}
+                      <div className="flex items-center gap-2">
+                        {/* Busca */}
+                        <div className="relative flex-1">
+                          <svg className="absolute left-3 top-1/2 -translate-y-1/2 text-[#a1a1a1]" width="14" height="14" viewBox="0 0 20 20" fill="none">
+                            <path d="M17.5 17.5l-4.375-4.375M14.167 8.75a5.417 5.417 0 11-10.834 0 5.417 5.417 0 0110.834 0z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                          </svg>
+                          <input
+                            type="text"
+                            placeholder="Buscar por e-mail..."
+                            value={userSearch}
+                            onChange={(e) => setUserSearch(e.target.value)}
+                            className="w-full rounded-[8px] border border-[#e6e6e6] bg-[#f9f9f9] pl-8 pr-3 py-2 text-sm text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none"
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        </div>
+                        {/* Exportar CSV */}
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); exportUsersCSV(); }}
+                          disabled={modalUsers.length === 0}
+                          title="Exportar CSV"
+                          className="flex items-center gap-1.5 rounded-[8px] border border-[#e6e6e6] bg-white px-3 py-2 text-xs font-medium text-[#565656] hover:bg-[#f0edea] transition-colors disabled:opacity-40"
+                        >
+                          <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
+                            <path d="M10 3v10M10 13l-3-3M10 13l3-3M3.333 15.833h13.334" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                          </svg>
+                          CSV
+                        </button>
+                        {/* Cadastrar usuário */}
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); setShowCreateUser((v) => !v); }}
+                          className="flex items-center gap-1.5 rounded-[8px] px-3 py-2 text-xs font-medium text-white transition-colors"
+                          style={{ background: '#005c83' }}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
+                            <path d="M10 4v12M4 10h12" stroke="white" strokeWidth="1.5" strokeLinecap="round"/>
+                          </svg>
+                          Novo usuário
+                        </button>
+                      </div>
+
+                      {/* Form: Cadastrar usuário */}
+                      {showCreateUser && (
+                        <form
+                          onSubmit={handleModalCreateUser}
+                          onClick={(e) => e.stopPropagation()}
+                          className="rounded-[10px] p-4 space-y-3"
+                          style={{ background: '#f9f9f9', border: '0.5px solid #e6e6e6' }}
+                        >
+                          <p className="text-xs font-semibold text-[#a1a1a1] uppercase tracking-wider">Novo usuário</p>
+                          <div className="grid grid-cols-2 gap-3">
+                            <input
+                              type="text"
+                              placeholder="Nome"
+                              value={newUser.firstName}
+                              onChange={(e) => setNewUser((p) => ({ ...p, firstName: e.target.value }))}
+                              required
+                              className="rounded-[8px] border border-[#e6e6e6] bg-white px-3 py-2 text-sm text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Sobrenome"
+                              value={newUser.lastName}
+                              onChange={(e) => setNewUser((p) => ({ ...p, lastName: e.target.value }))}
+                              required
+                              className="rounded-[8px] border border-[#e6e6e6] bg-white px-3 py-2 text-sm text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none"
+                            />
+                          </div>
+                          <input
+                            type="email"
+                            placeholder="E-mail"
+                            value={newUser.email}
+                            onChange={(e) => setNewUser((p) => ({ ...p, email: e.target.value }))}
+                            required
+                            className="w-full rounded-[8px] border border-[#e6e6e6] bg-white px-3 py-2 text-sm text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none"
+                          />
+                          <p className="text-[11px] text-[#a1a1a1]">
+                            Um e-mail de convite será enviado para o usuário definir a própria senha.
+                          </p>
+                          <div className="flex items-center gap-3">
+                            <select
+                              value={newUser.role}
+                              onChange={(e) => setNewUser((p) => ({ ...p, role: e.target.value as 'admin' | 'user' }))}
+                              className="rounded-[8px] border border-[#e6e6e6] bg-white px-3 py-2 text-sm text-[#303030] focus:border-[#005c83] focus:outline-none"
+                            >
+                              <option value="user">Usuário</option>
+                              <option value="admin">Admin</option>
+                            </select>
+                            <div className="flex gap-2 ml-auto">
+                              <button
+                                type="button"
+                                onClick={() => { setShowCreateUser(false); setNewUser({ email: '', firstName: '', lastName: '', role: 'user' }); }}
+                                className="rounded-[8px] border border-[#e6e6e6] px-3 py-2 text-sm font-medium text-[#565656] hover:bg-[#f0edea] transition-colors"
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={creatingUser}
+                                className="rounded-[8px] px-4 py-2 text-sm font-medium text-white disabled:opacity-50 transition-colors"
+                                style={{ background: '#005c83' }}
+                              >
+                                {creatingUser ? 'Cadastrando...' : 'Cadastrar'}
+                              </button>
+                            </div>
+                          </div>
+                        </form>
+                      )}
+
+                      {/* Contador */}
+                      <p className="text-xs text-[#a1a1a1]">
+                        {filtered.length} de {modalUsers.length} usuário{modalUsers.length !== 1 ? 's' : ''}
+                      </p>
+
+                      {/* Tabela */}
+                      {modalUsersLoading ? (
+                        <div className="space-y-2">
+                          {[1, 2, 3, 4].map((i) => (
+                            <div key={i} className="h-14 rounded-[8px] animate-pulse" style={{ background: '#f0f0f0', animationDelay: `${i * 60}ms` }} />
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="rounded-[12px] overflow-visible" style={{ border: '0.5px solid #e6e6e6' }}>
+                          {/* Header */}
+                          <div
+                            className="grid px-5 py-2.5"
+                            style={{ gridTemplateColumns: '1fr 100px 48px', background: '#f9f9f9', borderBottom: '0.5px solid #e6e6e6', borderRadius: '12px 12px 0 0' }}
+                          >
+                            <span className="text-[11px] font-semibold text-[#a1a1a1] uppercase tracking-wider">E-mail</span>
+                            <span className="text-[11px] font-semibold text-[#a1a1a1] uppercase tracking-wider">Perfil</span>
+                            <span className="text-[11px] font-semibold text-[#a1a1a1] uppercase tracking-wider"></span>
+                          </div>
+
+                          {filtered.length === 0 ? (
+                            <div className="flex flex-col items-center gap-2 py-10">
+                              <p className="text-sm text-[#a1a1a1]">Nenhum resultado</p>
+                            </div>
+                          ) : (
+                            filtered.map((u, i) => (
+                              <div
+                                key={u.id}
+                                className={editingUserId === u.id ? 'px-5 py-4' : 'grid px-5 py-3.5 items-center relative'}
+                                style={{
+                                  gridTemplateColumns: editingUserId !== u.id ? '1fr 100px 48px' : undefined,
+                                  borderBottom: i < filtered.length - 1 ? '0.5px solid #f0f0f0' : 'none',
+                                  borderRadius: i === filtered.length - 1 ? '0 0 12px 12px' : undefined
+                                }}
+                              >
+                                {editingUserId === u.id ? (
+                                  <form onSubmit={handleSaveEdit} onClick={(e) => e.stopPropagation()} className="space-y-2.5">
+                                    <p className="text-xs font-semibold text-[#a1a1a1] uppercase tracking-wider">Editar usuário</p>
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <input
+                                        type="text"
+                                        placeholder="Nome"
+                                        value={editForm.firstName}
+                                        onChange={(e) => setEditForm((p) => ({ ...p, firstName: e.target.value }))}
+                                        required
+                                        autoFocus
+                                        className="rounded-[8px] border border-[#e6e6e6] bg-[#f9f9f9] px-3 py-2 text-sm text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none"
+                                      />
+                                      <input
+                                        type="text"
+                                        placeholder="Sobrenome"
+                                        value={editForm.lastName}
+                                        onChange={(e) => setEditForm((p) => ({ ...p, lastName: e.target.value }))}
+                                        required
+                                        className="rounded-[8px] border border-[#e6e6e6] bg-[#f9f9f9] px-3 py-2 text-sm text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none"
+                                      />
+                                    </div>
+                                    <input
+                                      type="email"
+                                      placeholder="E-mail"
+                                      value={editForm.email}
+                                      onChange={(e) => setEditForm((p) => ({ ...p, email: e.target.value }))}
+                                      required
+                                      className="w-full rounded-[8px] border border-[#e6e6e6] bg-[#f9f9f9] px-3 py-2 text-sm text-[#303030] placeholder-[#a1a1a1] focus:border-[#005c83] focus:outline-none"
+                                    />
+                                    <div className="flex justify-end gap-2 pt-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingUserId(null)}
+                                        className="rounded-[8px] border border-[#e6e6e6] px-3 py-1.5 text-sm font-medium text-[#565656] hover:bg-[#f0edea] transition-colors"
+                                      >
+                                        Cancelar
+                                      </button>
+                                      <button
+                                        type="submit"
+                                        disabled={savingEdit}
+                                        className="rounded-[8px] px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50 transition-colors"
+                                        style={{ background: '#005c83' }}
+                                      >
+                                        {savingEdit ? 'Salvando...' : 'Salvar'}
+                                      </button>
+                                    </div>
+                                  </form>
+                                ) : (
+                                <>
+                                <div className="min-w-0">
+                                  {(u.first_name || u.last_name) && (
+                                    <p className="text-sm font-medium text-[#303030] truncate">
+                                      {[u.first_name, u.last_name].filter(Boolean).join(' ')}
+                                    </p>
+                                  )}
+                                  <p className={`truncate ${u.first_name || u.last_name ? 'text-[11px] text-[#a1a1a1]' : 'text-sm font-medium text-[#303030]'}`}>
+                                    {u.email}
+                                  </p>
+                                  <p className="text-[11px] text-[#a1a1a1] mt-0.5">
+                                    Desde {new Date(u.created_at).toLocaleDateString('pt-BR')}
+                                  </p>
+                                </div>
+                                <div>
+                                  <span
+                                    className="inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider"
+                                    style={
+                                      u.role === 'admin'
+                                        ? { background: 'rgba(0,92,131,0.1)', color: '#005c83' }
+                                        : { background: '#f0edea', color: '#989899' }
+                                    }
+                                  >
+                                    {u.role === 'admin' ? 'Admin' : 'Usuário'}
+                                  </span>
+                                </div>
+
+                                {/* Dropdown de ação */}
+                                <div className="relative flex justify-end" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setOpenDropdownId(openDropdownId === u.id ? null : u.id)}
+                                    disabled={modalUsersUpdatingId === u.id || deletingUserId === u.id || sendingResetId === u.id}
+                                    className="flex items-center justify-center w-8 h-8 rounded-[6px] text-[#a1a1a1] hover:text-[#303030] hover:bg-[#f0edea] transition-colors disabled:opacity-40"
+                                  >
+                                    {(modalUsersUpdatingId === u.id || deletingUserId === u.id || sendingResetId === u.id)
+                                      ? <span className="inline-block w-3.5 h-3.5 rounded-full border-2 animate-spin" style={{ borderColor: '#005c83', borderTopColor: 'transparent' }} />
+                                      : <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor">
+                                          <circle cx="10" cy="4" r="1.5"/><circle cx="10" cy="10" r="1.5"/><circle cx="10" cy="16" r="1.5"/>
+                                        </svg>
+                                    }
+                                  </button>
+
+                                  {openDropdownId === u.id && (
+                                    <div
+                                      className="absolute right-0 top-9 z-20 rounded-[10px] py-1 min-w-[200px]"
+                                      style={{ background: 'white', border: '0.5px solid #e6e6e6', boxShadow: '0px 8px 24px rgba(0,0,0,0.12)' }}
+                                    >
+                                      {/* Editar usuário */}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleStartEdit(u)}
+                                        className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-[#303030] hover:bg-[#f9f9f9] transition-colors text-left"
+                                      >
+                                        <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
+                                          <path d="M14.167 2.5a2.357 2.357 0 013.333 3.333L6.25 17.083l-4.583 1.25 1.25-4.583L14.167 2.5z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                                        </svg>
+                                        Editar usuário
+                                      </button>
+
+                                      {/* Enviar reset de senha */}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSendReset(u.id)}
+                                        className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-[#303030] hover:bg-[#f9f9f9] transition-colors text-left"
+                                      >
+                                        <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
+                                          <path d="M2.5 6.667l7.5 4.583 7.5-4.583" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                                          <rect x="2.5" y="4.167" width="15" height="11.667" rx="1.667" stroke="currentColor" strokeWidth="1.5"/>
+                                        </svg>
+                                        Enviar reset de senha
+                                      </button>
+
+                                      <div style={{ height: '0.5px', background: '#f0f0f0', margin: '2px 0' }} />
+
+                                      {/* Alterar role */}
+                                      <button
+                                        type="button"
+                                        onClick={() => handleModalToggleRole(u.id, u.role)}
+                                        className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-[#303030] hover:bg-[#f9f9f9] transition-colors text-left"
+                                      >
+                                        <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
+                                          <circle cx="10" cy="7" r="3.5" stroke="currentColor" strokeWidth="1.5"/>
+                                          <path d="M3 17c0-3.314 3.134-6 7-6s7 2.686 7 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
+                                        </svg>
+                                        {u.role === 'admin' ? 'Remover admin' : 'Tornar admin'}
+                                      </button>
+
+                                      <div style={{ height: '0.5px', background: '#f0f0f0', margin: '2px 0' }} />
+
+                                      {/* Excluir */}
+                                      {confirmDeleteId === u.id ? (
+                                        <div className="px-4 py-2.5 space-y-2">
+                                          <p className="text-xs font-medium text-[#be123c]">Confirmar exclusão?</p>
+                                          <div className="flex gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => setConfirmDeleteId(null)}
+                                              className="flex-1 rounded-[6px] border border-[#e6e6e6] py-1 text-xs font-medium text-[#565656] hover:bg-[#f0edea] transition-colors"
+                                            >
+                                              Cancelar
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleModalDeleteUser(u.id)}
+                                              className="flex-1 rounded-[6px] py-1 text-xs font-medium text-white transition-colors"
+                                              style={{ background: '#be123c' }}
+                                            >
+                                              Excluir
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteId(u.id)}
+                                          className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm hover:bg-[#fff1f2] transition-colors text-left"
+                                          style={{ color: '#be123c' }}
+                                        >
+                                          <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
+                                            <path d="M3.333 5.833h13.334M8.333 9.167v5M11.667 9.167v5M4.167 5.833l.833 10a1.667 1.667 0 001.667 1.667h6.666a1.667 1.667 0 001.667-1.667l.833-10M7.5 5.833V4.167a1.667 1.667 0 011.667-1.667h1.666A1.667 1.667 0 0112.5 4.167v1.666" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                                          </svg>
+                                          Excluir usuário
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                                </>
+                                )}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL: Senha gerada ─────────────────────────── */}
+      {generatedPassword && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center"
+          style={{ background: 'rgba(48,48,48,0.5)', backdropFilter: 'blur(4px)' }}
+        >
+          <div
+            className="w-[420px] rounded-[16px] bg-white p-7 space-y-5"
+            style={{ boxShadow: '0px 24px 64px rgba(0,0,0,0.18)', border: '0.5px solid #e6e6e6' }}
+          >
+            <div className="flex items-center gap-3">
+              <div className="flex items-center justify-center w-10 h-10 rounded-full flex-shrink-0" style={{ background: '#f0fdf4' }}>
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                  <path d="M10 2.5a7.5 7.5 0 110 15 7.5 7.5 0 010-15zM7 10l2 2 4-4" stroke="#15803d" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+              </div>
+              <div>
+                <p className="text-base font-semibold text-[#303030]">Usuário cadastrado</p>
+                <p className="text-sm text-[#a1a1a1] mt-0.5">Guarde as credenciais de acesso</p>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div className="rounded-[8px] border border-[#e6e6e6] divide-y divide-[#f0f0f0]">
+                <div className="flex items-center justify-between px-4 py-3">
+                  <span className="text-xs font-semibold text-[#a1a1a1] uppercase tracking-wider">E-mail</span>
+                  <span className="text-sm font-medium text-[#303030]">{generatedPassword.email}</span>
+                </div>
+                <div className="flex items-center justify-between px-4 py-3 gap-3">
+                  <span className="text-xs font-semibold text-[#a1a1a1] uppercase tracking-wider flex-shrink-0">Senha</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-sm font-mono font-medium text-[#303030] truncate">{generatedPassword.password}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(generatedPassword.password).then(
+                          () => addToast('Senha copiada', 'success'),
+                          () => {}
+                        );
+                      }}
+                      title="Copiar senha"
+                      className="flex-shrink-0 p-1 rounded-[4px] text-[#a1a1a1] hover:text-[#303030] hover:bg-[#f0edea] transition-colors"
+                    >
+                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none">
+                        <rect x="6.5" y="6.5" width="10" height="10" rx="2" stroke="currentColor" strokeWidth="1.5"/>
+                        <path d="M3.5 13.5V3.5h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <p className="text-xs text-[#a1a1a1]">
+                Esta senha não será exibida novamente. O usuário pode alterá-la após o primeiro acesso.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setGeneratedPassword(null)}
+              className="w-full rounded-[8px] py-2.5 text-sm font-medium text-white transition-colors"
+              style={{ background: '#303030' }}
+            >
+              Entendido
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ── MODAL: Novo agente ───────────────────────────── */}
       {showNotebookForm && (
@@ -736,7 +1548,24 @@ export default function Home() {
           {/* Messages */}
           <div className="flex-1 overflow-y-auto">
             <div className="max-w-[720px] mx-auto px-5 pt-10 pb-4 space-y-10">
-              {messages.length === 0 ? (
+              {loadingMessages ? (
+                <div className="space-y-10">
+                  {[{ user: '60%', lines: ['80%', '55%', '70%'] }, { user: '45%', lines: ['90%', '40%'] }, { user: '70%', lines: ['75%', '60%', '50%'] }].map((block, i) => (
+                    <div key={i} className="space-y-6">
+                      {/* User bubble skeleton */}
+                      <div className="flex justify-end">
+                        <div className="h-10 rounded-[8px] animate-pulse" style={{ width: block.user, background: '#f0edea' }} />
+                      </div>
+                      {/* Assistant lines skeleton */}
+                      <div className="space-y-2.5">
+                        {block.lines.map((w, j) => (
+                          <div key={j} className="h-4 rounded-full animate-pulse" style={{ width: w, background: '#f0f0f0', animationDelay: `${j * 80}ms` }} />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : messages.length === 0 ? (
                 <div className="flex items-center justify-center h-64">
                   <div className="text-center">
                     <h3 className="text-xl font-medium text-[#303030] tracking-[0.24px] mb-2">Como posso ajudar?</h3>
@@ -761,30 +1590,13 @@ export default function Home() {
                           {message.pending ? (
                             <div className="min-w-[220px]">
                               {message.content.length === 0 && (
-                                <div className="space-y-2 mb-3">
-                                  {(message.progressSteps ?? []).length === 0 ? (
-                                    <div className="flex items-center gap-2">
-                                      <span className="inline-flex h-2 w-2 animate-ping rounded-full" style={{ background: '#005c83' }} />
-                                      <span className="text-sm text-[#a1a1a1] tracking-[0.21px]">Iniciando...</span>
-                                    </div>
-                                  ) : (
-                                    (message.progressSteps ?? []).map((step, i) => {
-                                      const isLast = i === (message.progressSteps ?? []).length - 1;
-                                      return (
-                                        <div key={i} className="flex items-center gap-2">
-                                          {isLast ? (
-                                            <span className="inline-flex h-3 w-3 flex-shrink-0 rounded-full border-2 animate-spin" style={{ borderColor: '#005c83', borderTopColor: 'transparent' }} />
-                                          ) : (
-                                            <svg className="h-3 w-3 flex-shrink-0 text-emerald-500" viewBox="0 0 12 12" fill="none">
-                                              <circle cx="6" cy="6" r="6" fill="currentColor" opacity="0.15"/>
-                                              <path d="M3.5 6l2 2 3-3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-                                            </svg>
-                                          )}
-                                          <span className={`text-xs tracking-[0.18px] ${isLast ? 'text-[#565656] font-medium' : 'text-[#a1a1a1]'}`}>{step}</span>
-                                        </div>
-                                      );
-                                    })
-                                  )}
+                                <div className="flex items-center gap-2 mb-3">
+                                  <span className="inline-flex h-3 w-3 flex-shrink-0 rounded-full border-2 animate-spin" style={{ borderColor: '#005c83', borderTopColor: 'transparent' }} />
+                                  <span className="text-sm text-[#a1a1a1] tracking-[0.21px] truncate">
+                                    {(message.progressSteps ?? []).length === 0
+                                      ? 'Iniciando...'
+                                      : message.progressSteps![(message.progressSteps!.length - 1)]}
+                                  </span>
                                 </div>
                               )}
                               {message.content.length > 0 && (
@@ -925,6 +1737,7 @@ export default function Home() {
                 })
               )}
               <div className="h-2" />
+              <div ref={messagesBottomRef} />
             </div>
           </div>
 
